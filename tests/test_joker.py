@@ -224,24 +224,39 @@ class JokerTests(unittest.TestCase):
         for raw in (SESSION, "AHIDDEN", "BHIDDEN"):
             self.assertNotIn(raw.encode(), request.data)
 
+    def test_sidecar_timeout_defaults_and_ceiling(self):
+        config = {"allow_network_joker": True, "endpoint": "https://reviewer.example.invalid/joker"}
+        decision = {"kind": "pre_done_audit", "round": 1}
+        for configured in (0, -1, True, "2", 12, float("nan")):
+            with self.subTest(configured=configured), patch("urllib.request.build_opener") as build:
+                build.return_value.open.return_value = io.BytesIO(b'{"verdict":"PASS"}')
+                self.assertEqual({"verdict": "PASS"},
+                                 sidecar.request_verdict(config | {"sidecar_timeout_sec": configured}, decision, {}, {}))
+                self.assertEqual(7, build.return_value.open.call_args.kwargs["timeout"])
+
     def test_offline_fallback_for_sidecar_failures_and_deadline(self):
         self.base.mkdir()
         (self.base / "joker-config.json").write_text(json.dumps({
             "allow_network_joker": True, "endpoint": "https://reviewer.example.invalid/joker",
+            "sidecar_timeout_sec": 0.02,
         }))
         for error in (TimeoutError(), OSError("down")):
             with patch("urllib.request.build_opener", side_effect=error):
                 self.assertEqual("MISS", self.stall()["verdict"])
                 self.path.unlink()
-        with patch.object(sidecar, "TIMEOUT_SECONDS", 0.02), patch("urllib.request.build_opener") as build:
+        with patch("urllib.request.build_opener") as build:
             release = Event()
+            started = Event()
 
             def slow(*args, **kwargs):
+                started.set()
                 release.wait(timeout=2)
                 return io.BytesIO(b'{"verdict":"INCONCLUSIVE"}')
             build.return_value.open.side_effect = slow
             try:
                 self.assertEqual("MISS", self.stall()["verdict"])
+                self.assertTrue(started.wait(timeout=2))
+                self.assertEqual(0.02, build.return_value.open.call_args.kwargs["timeout"])
             finally:
                 release.set()
 

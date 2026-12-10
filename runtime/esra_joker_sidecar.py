@@ -19,6 +19,10 @@ def request_verdict(config: dict, decision: dict, eligible: dict, event: dict) -
     endpoint = config.get("endpoint")
     if not isinstance(endpoint, str):
         return None
+    configured_timeout = config.get("sidecar_timeout_sec")
+    timeout = TIMEOUT_SECONDS
+    if type(configured_timeout) in (int, float) and 0 < configured_timeout < TIMEOUT_SECONDS:
+        timeout = configured_timeout
 
     from http.client import HTTPException
     from queue import Empty, Queue
@@ -63,7 +67,7 @@ def request_verdict(config: dict, decision: dict, eligible: dict, event: dict) -
         reply = None
         try:
             opener = build_opener(ProxyHandler({}), NoRedirect())
-            with opener.open(request, timeout=TIMEOUT_SECONDS) as response:
+            with opener.open(request, timeout=timeout) as response:
                 raw = response.read(MAX_REPLY_BYTES + 1)
             if len(raw) <= MAX_REPLY_BYTES:
                 value = json.loads(raw)
@@ -77,6 +81,6 @@ def request_verdict(config: dict, decision: dict, eligible: dict, event: dict) -
     # even if a peer drips bytes or name resolution stalls.
     Thread(target=fetch, daemon=True).start()
     try:
-        return replies.get(timeout=TIMEOUT_SECONDS)
+        return replies.get(timeout=timeout)
     except Empty:
         return None
