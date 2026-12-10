@@ -69,7 +69,7 @@ def load_plugin():
 
 
 class HermesPluginTests(unittest.TestCase):
-    def test_native_plugin_registers_hooks_commands_tool_and_five_skills(self):
+    def test_native_plugin_registers_hooks_commands_tool_and_canonical_skills(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"HERMES_HOME": directory}):
             root = Path(directory)
             ctx = FakeContext(root / "state", root / "skills")
@@ -79,7 +79,8 @@ class HermesPluginTests(unittest.TestCase):
                 {"post_tool_call", "post_llm_call", "on_session_end", "on_skill_lifecycle"},
                 set(ctx.hooks),
             )
-            self.assertEqual(5, len(ctx.skills))
+            self.assertEqual({path.parent.name for path in (ROOT / "skills").glob("*/SKILL.md")}, set(ctx.skills))
+            self.assertIn("esra-joker", ctx.skills)
             self.assertIn("esra", ctx.commands)
             self.assertIn("esra", ctx.cli_commands)
             self.assertIn("esra_controller", ctx.tools)

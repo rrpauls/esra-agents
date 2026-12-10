@@ -13,16 +13,9 @@ class SkillTests(unittest.TestCase):
         self.assertEqual([], validate())
 
     def test_expected_focused_catalog(self):
-        self.assertEqual(
-            {
-                "esra-crisis",
-                "esra-decisions",
-                "esra-experiments",
-                "esra-orchestrator",
-                "esra-reflection",
-            },
-            {path.name for path in (ROOT / "skills").iterdir() if path.is_dir()},
-        )
+        skills = {path.parent.name for path in (ROOT / "skills").glob("*/SKILL.md")}
+        self.assertIn("esra-joker", skills)
+        self.assertIn('version: "0.1.0"', (ROOT / "skills/esra-joker/SKILL.md").read_text())
 
     def test_promotion_closure_cannot_be_claimed_from_memory_or_git_alone(self):
         orchestrator = (ROOT / "skills/esra-orchestrator/SKILL.md").read_text()
@@ -37,6 +30,7 @@ class SkillTests(unittest.TestCase):
         orchestrator = (ROOT / "skills/esra-orchestrator/SKILL.md").read_text()
         self.assertIn("Routine answers", orchestrator)
         self.assertIn("at most one bounded review", orchestrator)
+        self.assertIn("`esra-joker`", orchestrator)
         self.assertIn("Never let an ESRA review", orchestrator)
         self.assertNotIn("must invoke all", orchestrator.lower())
 

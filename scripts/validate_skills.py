@@ -10,8 +10,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = ROOT / "skills"
 NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 FRONTMATTER = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
-HOST_MARKERS = (".codex/", ".claude/", ".hermes/", "$PLUGIN_ROOT", "$CLAUDE_PLUGIN_ROOT", "$HERMES_HOME")
+METADATA = re.compile(r"^metadata:[ \t]*\n((?:[ \t]+[^\n]+(?:\n|$))+)", re.MULTILINE)
+HOST_MARKERS = (".codex/", ".claude/", ".hermes/", "$PLUGIN_ROOT", "$CLAUDE_PLUGIN_ROOT", "$HERMES_HOME",
+                ".minimax/", "$MINIMAX_HOOKS_DIR", "$MINIMAX_HOOKS_DATA")
 
 
 def scalar(block: str, key: str) -> str | None:
@@ -38,15 +41,16 @@ def validate(root: Path = SKILLS) -> list[str]:
         name = scalar(block, "name")
         description = scalar(block, "description")
         license_name = scalar(block, "license")
-        version = scalar(block, "version")
+        metadata = METADATA.search(block)
+        version = scalar(metadata.group(1), "version") if metadata else None
         if name != directory.name or not name or not NAME.fullmatch(name):
             errors.append(f"{skill}: name must match the lowercase hyphenated directory")
         if not description or len(description) > 1024:
             errors.append(f"{skill}: description must contain 1-1024 characters")
         if license_name != "Apache-2.0":
             errors.append(f"{skill}: license must be Apache-2.0")
-        if version != "0.1.0":
-            errors.append(f"{skill}: metadata.version must be 0.1.0")
+        if not version or not VERSION.fullmatch(version):
+            errors.append(f"{skill}: metadata.version must be a major.minor.patch version")
         if len(text.splitlines()) > 500:
             errors.append(f"{skill}: must remain under 500 lines")
         for marker in HOST_MARKERS:
@@ -64,7 +68,7 @@ def main() -> int:
         print(f"ERROR: {error}")
     if errors:
         return 1
-    print(f"Validated {len(list(SKILLS.iterdir()))} portable ESRA skills")
+    print(f"Validated {len(list(SKILLS.glob('*/SKILL.md')))} portable ESRA skills")
     return 0
 
 

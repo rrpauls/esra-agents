@@ -28,7 +28,7 @@ Apply ESRA as a task-scoped workflow, not a background service or model-training
 
 Cross-host closure is part of the *same* bounded review, not a new ESRA cycle. A conversation memory, a Git commit, or an ESRA local promotion receipt does not prove an installed host loaded the updated skill or policy. The canonical ESRA specification owns lifecycle evidence, while an orchestration host owns ordinary model/effort routing.
 
-Load only a specialist that is genuinely needed: `esra-decisions` for trade-offs, `esra-experiments` for comparisons, `esra-reflection` for evidence integration, or `esra-crisis` for incidents. Resolve names in the host's current catalog; if absent, apply the relevant step directly. Do not require all four, delegate by default, or invoke legacy host-specific skills.
+Load only a specialist that is genuinely needed. Use `esra-decisions` for trade-offs, `esra-experiments` for comparisons, `esra-reflection` for evidence integration, `esra-crisis` for incidents, or `esra-joker` for a proven stall or a focused blind-spot audit. Resolve names in the host's current catalog; if absent, apply the relevant step directly. Keep invocation selective and avoid default delegation or legacy host-specific skills.
 
 ## Bounds and persistence
 

@@ -15,8 +15,10 @@ class DistributionTests(unittest.TestCase):
             build_portable_skills(bundle)
             with ZipFile(bundle) as archive:
                 self.assertEqual([], validate_portable_skills(archive))
-                for name in ("esra-orchestrator", "esra-decisions", "esra-experiments", "esra-reflection", "esra-crisis"):
-                    source = (ROOT / "skills" / name / "SKILL.md").read_bytes()
+                self.assertIn("zip/esra-joker.zip", archive.namelist())
+                for path in (ROOT / "skills").glob("*/SKILL.md"):
+                    name = path.parent.name
+                    source = path.read_bytes()
                     self.assertEqual(source, archive.read(f"markdown/{name}.md"))
                     with ZipFile(io.BytesIO(archive.read(f"zip/{name}.zip"))) as skill:
                         self.assertEqual({"SKILL.md", "LICENSE", "NOTICE"}, set(skill.namelist()))

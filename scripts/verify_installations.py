@@ -71,7 +71,9 @@ def run_command(command: list[str], env: dict[str, str], cwd: Path) -> tuple[str
             if command[1] == "inspect":
                 plugins = value["plugins"]
                 found = next(p for p in plugins if p["name"] == "esra-agents")
-                assert found["provides"]["skills"] == 5 and found["provides"]["hooks"] is True
+                skills = {path.parent.name for path in (ROOT / "skills").glob("*/SKILL.md")}
+                assert "esra-joker" in skills
+                assert found["provides"]["skills"] == len(skills) and found["provides"]["hooks"] is True
             else:
                 plugins = value["installed"] if isinstance(value, dict) else value
                 found = next(p for p in plugins if p.get("name") == "esra-agents" or str(p.get("id", "")).split("@", 1)[0] == "esra-agents")
@@ -79,7 +81,7 @@ def run_command(command: list[str], env: dict[str, str], cwd: Path) -> tuple[str
                 if isinstance(value, dict) and "pluginId" in found and "marketplaceName" in found:
                     assert found["installed"] is True and found["enabled"] is True
         except (ValueError, KeyError, TypeError, StopIteration, AssertionError):
-            expected = "identity/five skills/hooks" if command[1] == "inspect" else "identity/version/installation state"
+            expected = "identity/canonical skill count/hooks" if command[1] == "inspect" else "identity/version/installation state"
             return "FAIL", f"native discovery did not report the expected ESRA {expected}"
     return ("PASS" if result.returncode == 0 else "FAIL"), output[-4000:]
 
