@@ -85,8 +85,11 @@ class InstallationContractTests(unittest.TestCase):
 
     def test_surfaces_and_documentation_are_complete(self):
         self.assertEqual([], validate_contract())
-        self.assertEqual(9, len(contract()["artifacts"]))
+        artifacts = contract()["artifacts"]
+        self.assertIn("esra-agents-minimax-code.zip", artifacts)
+        self.assertEqual(set(artifacts), {row["artifact"] for row in contract()["targets"]})
         for row in contract()["targets"]:
+            self.assertIn(row["artifact"], artifacts)
             if row["runtime_capability"] == "none":
                 self.assertEqual("none", row["hook_capability"])
                 self.assertEqual("manual-replace", row["stable_update_mode"])
@@ -96,10 +99,31 @@ class InstallationContractTests(unittest.TestCase):
             dist = Path(temp)
             build(dist)
             self.assertEqual([], validate(dist))
-            for name in ("esra-agents-openai-plugin.zip", "esra-agents-openai-web.zip", "esra-agents-antigravity.zip"):
+            skills = {path.parent.name for path in (ROOT / "skills").glob("*/SKILL.md")}
+            self.assertEqual(6, len(skills))
+            self.assertIn("esra-joker", skills)
+            for name in contract()["artifacts"]:
+                with ZipFile(dist / name) as archive:
+                    members = set(archive.namelist())
+                    for skill in skills:
+                        if name in {"esra-agents-skills.zip", "esra-agents-claude-skills.zip"}:
+                            self.assertIn(f"zip/{skill}.zip", members, f"{name} missing zip/{skill}.zip")
+                            self.assertIn(f"markdown/{skill}.md", members, f"{name} missing markdown/{skill}.md")
+                        else:
+                            root = contract()["artifacts"][name]["root"]
+                            self.assertIn(f"{root}/skills/{skill}/SKILL.md", members, f"{name} missing {skill}")
+            for name in (
+                "esra-agents-openai-plugin.zip",
+                "esra-agents-openai-web.zip",
+                "esra-agents-antigravity.zip",
+                "esra-agents-minimax-code.zip",
+            ):
                 with ZipFile(dist / name) as archive:
                     self.assertEqual(1, len({p.split("/")[0] for p in archive.namelist()}))
                     self.assertEqual([], validate_package(name, archive))
+            with ZipFile(dist / "esra-agents-minimax-code.zip") as archive:
+                installer = archive.getinfo("esra-agents-minimax-code/adapters/minimax-code/install.sh")
+                self.assertTrue((installer.external_attr >> 16) & 0o111)
             with ZipFile(dist / "esra-agents-claude-skills.zip") as archive:
                 for source in (ROOT / "skills").glob("*/SKILL.md"):
                     name = source.parent.name
@@ -156,7 +180,7 @@ class InstallationContractTests(unittest.TestCase):
             self.assertNotIn("OPENAI_API_KEY", env)
             self.assertEqual(os.devnull, env["GIT_CONFIG_GLOBAL"])
             self.assertEqual("1", env["GIT_CONFIG_NOSYSTEM"])
-            for host in ("codex", "claude", "grok", "hermes", "openclaw", "antigravity"):
+            for host in ("codex", "claude", "grok", "hermes", "openclaw", "antigravity", "minimax-code"):
                 for command in commands(host, host, root, install=False, source=None):
                     self.assertNotIn("install", command)
                     self.assertNotIn("add", command)

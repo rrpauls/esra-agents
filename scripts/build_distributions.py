@@ -153,11 +153,27 @@ def build_antigravity(output: Path) -> None:
                 continue
             add(archive, f"{archive_root}/{relative}", read_source(path), path.suffix == ".py")
         add(archive, f"{archive_root}/plugin.json", json_bytes({
-            "name": "esra-agents", "description": "Five ESRA skills and observational lifecycle hooks."
+            "name": "esra-agents", "description": "Six ESRA skills and observational lifecycle hooks."
         }))
         # Native schema has no version field; keep release metadata separate.
         add(archive, f"{archive_root}/distribution.json", json_bytes({"name": "esra-agents", "version": version()}))
         add(archive, f"{archive_root}/hooks.json", read_source(ROOT / "hooks.json"))
+
+
+def build_minimax_code(output: Path) -> None:
+    archive_root = "esra-agents-minimax-code"
+    with output_archive(output) as archive:
+        for path in source_files():
+            relative = path.relative_to(ROOT).as_posix()
+            add(archive, f"{archive_root}/{relative}", read_source(path), path.suffix == ".py")
+        adapter_dir = ROOT / "adapters/minimax-code"
+        refuse_symlink(adapter_dir)
+        for path in sorted(adapter_dir.rglob("*")):
+            refuse_symlink(path)
+            if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc":
+                relative = path.relative_to(ROOT).as_posix()
+                executable = path.name == "install.sh" or path.suffix == ".py"
+                add(archive, f"{archive_root}/{relative}", read_source(path), executable)
 
 
 def build_portable_skills(output: Path, *, claude: bool = False) -> None:
@@ -217,7 +233,7 @@ def build_openai_plugin(output: Path, *, web: bool = False) -> None:
                 if relative.startswith("skills/") or relative in {"VERSION", "LICENSE", "NOTICE"}:
                     add(archive, f"{archive_root}/{relative}", read_source(path))
             portable = json.loads(read_source(ROOT / "plugin.json"))
-            portable["description"] = "Five portable ESRA reasoning workflows."
+            portable["description"] = "Six portable ESRA reasoning workflows."
             extension = portable["extensions"]["com.openai"]
             extension.pop("hooks", None)
             extension["interface"]["longDescription"] = "Portable workflows; runtime references require separately provisioned execution."
@@ -227,7 +243,7 @@ def build_openai_plugin(output: Path, *, web: bool = False) -> None:
         codex = json.loads(read_source(ROOT / ".codex-plugin/plugin.json"))
         if web:
             codex.pop("hooks", None)
-            codex["description"] = "Five portable ESRA reasoning workflows."
+            codex["description"] = "Six portable ESRA reasoning workflows."
             codex["interface"] = portable["extensions"]["com.openai"]["interface"]
         add(archive, f"{archive_root}/.codex-plugin/plugin.json", json_bytes(codex))
 
@@ -246,6 +262,7 @@ def build(output_dir: Path) -> list[Path]:
         "esra-agents-hermes.zip": build_hermes,
         "esra-agents-openclaw.zip": build_openclaw,
         "esra-agents-antigravity.zip": build_antigravity,
+        "esra-agents-minimax-code.zip": build_minimax_code,
         "esra-agents-skills.zip": build_portable_skills,
     }
     if builders.keys() != contract()["artifacts"].keys():

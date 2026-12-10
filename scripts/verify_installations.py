@@ -30,7 +30,8 @@ from scripts.distribution_contract import version
 from scripts.validate_distributions import validate
 
 HOSTS = {"codex": "openai", "claude": "claude", "grok": "claude",
-         "hermes": "hermes", "openclaw": "openclaw", "antigravity": "antigravity"}
+         "hermes": "hermes", "openclaw": "openclaw", "antigravity": "antigravity",
+         "minimax-code": "minimax-code"}
 
 
 def profile_env(profile: Path) -> dict[str, str]:
@@ -43,7 +44,7 @@ def profile_env(profile: Path) -> dict[str, str]:
                 "XDG_CONFIG_HOME": str(profile / ".config"), "XDG_CACHE_HOME": str(profile / ".cache"),
                 "PYTHONDONTWRITEBYTECODE": "1", "GIT_TERMINAL_PROMPT": "0",
                 "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull})
-    for name in (".codex", ".claude", ".hermes", ".openclaw", ".grok", ".config", ".cache"):
+    for name in (".codex", ".claude", ".hermes", ".openclaw", ".grok", ".minimax", ".minimax-code", ".config", ".cache"):
         (profile / name).mkdir(parents=True, exist_ok=True)
     return env
 
@@ -230,6 +231,9 @@ def commands(host: str, cli: str, plugin: Path, *, install: bool, source: str | 
     if host == "antigravity" and install:
         return [[cli, "plugin", "install", str(plugin)], [cli, "plugin", "list"],
                 [cli, "plugin", "uninstall", "esra-agents"]]
+    if host == "minimax-code" and install:
+        return [["/bin/sh", str(plugin / "adapters/minimax-code/install.sh"), "--user"],
+                [cli, "--version"]]
     return []
 
 
@@ -268,7 +272,9 @@ def main() -> int:
         results.append({"host": "packages", "status": "FAIL" if errors else "PASS", "detail": "; ".join(errors) or "all archive contracts and checksums"})
         if not errors:
             for host in [args.host] if args.host else HOSTS:
-                cli = args.hermes_cli if host == "hermes" and args.hermes_cli else shutil.which("agy" if host == "antigravity" else host)
+                cli = args.hermes_cli if host == "hermes" and args.hermes_cli else shutil.which(
+                    "mcode" if host == "minimax-code" else "agy" if host == "antigravity" else host
+                )
                 if not cli:
                     results.append({"host": host, "status": "SKIPPED", "detail": "host CLI unavailable"})
                     continue

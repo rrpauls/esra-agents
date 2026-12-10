@@ -35,7 +35,7 @@
 
 ## What is ESRA Agents?
 
-ESRA Agents is the canonical implementation source for five selective ESRA
+ESRA Agents is the canonical implementation source for six selective ESRA
 skills, a dependency-free shared runtime, portable evidence export, and thin
 host adapters for chat-scoped and autonomous agents.
 
@@ -56,7 +56,7 @@ change may receive at most one bounded review.
 ## Current status
 
 - **Specification target:** ESRA 1.2.
-- **Portable core:** five selective Agent Skills, evidence records, bounded
+- **Portable core:** six selective Agent Skills, evidence records, bounded
   experiments, audits, and export.
 - **Autonomous controller:** exact-revision promotion, one-time authorization,
   blind evaluation, canary rollout, rollback, and privacy-bounded persistence.
@@ -78,10 +78,10 @@ for the exact claim boundaries.
 
 | Component | Purpose |
 |-----------|---------|
-| [`skills/`](skills/) | Five host-neutral, selectively invoked ESRA skills |
-| [`runtime/`](runtime/) | Shared runtime, portable exporter, lifecycle hook, and guarded autonomous controller |
+| [`skills/`](skills/) | Six host-neutral, selectively invoked ESRA skills |
+| [`runtime/`](runtime/) | Shared runtime, tactical Joker loop, portable exporter, lifecycle hook, and guarded autonomous controller |
 | [`runtime/mcp_evidence.py`](runtime/mcp_evidence.py) | Privacy-bounded receipts for GitHub, security, browser-pilot, and SOFA evidence |
-| [`adapters/`](adapters/) | Thin host integrations for OpenAI clients, Claude Code, OpenClaw, and Hermes Agent |
+| [`adapters/`](adapters/) | Thin host integrations for OpenAI clients, Claude Code, OpenClaw, Hermes Agent, and MiniMax Code |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Portability boundary, controller policy boundary, and persistence model |
 | [`docs/RUNTIME.md`](docs/RUNTIME.md) | Runtime, export, and autonomous-controller commands |
 | [`INSTALL.md`](INSTALL.md) | Reproducible installation instructions by host |
@@ -107,6 +107,7 @@ for the exact claim boundaries.
 | Hermes / Agent / Desktop | git, local-path, release-zip, catalog-submission | manual-native / automatic-opt-in | native | local | native root/archive validation and registration; managed install/update/pin skipped: host package manager missing uv.lock |
 | OpenClaw / Gateway / CLI | git, local-path, release-zip, tarball, npm, catalog-submission | manual-native / manual-native | native | local | official-docs; package-contract-tested; live-integration-pending |
 | Google / Antigravity CLI / IDE / 2.0 custom | local-path, release-zip | manual-replace / manual-replace | native | local | official-docs; package-contract-tested; live-integration-pending |
+| MiniMax / MiniMax Code (mcode) CLI | local-path, release-zip, git | manual-replace / manual-replace | native | local | official-docs; package-contract-tested; live-integration-pending |
 | Agent Skills / Generic consumers | manual-upload, local-path, git | manual-replace / manual-replace | none | none | official-docs; package-contract-tested; live-integration-pending |
 <!-- distribution-matrix:end -->
 Web-only clients receive the portable guidance available to them, not local

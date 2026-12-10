@@ -93,6 +93,21 @@
         "VERSION"
       ]
     },
+    "esra-agents-minimax-code.zip": {
+      "kind": "plugin",
+      "root": "esra-agents-minimax-code",
+      "required_files": [
+        "plugin.json",
+        "adapters/minimax-code/hooks.json",
+        "adapters/minimax-code/hooks.tactical.json",
+        "adapters/minimax-code/joker-config.example.json",
+        "adapters/minimax-code/adapter.json",
+        "adapters/minimax-code/install.sh",
+        "runtime/esra_joker.py",
+        "runtime/esra_runtime.py",
+        "VERSION"
+      ]
+    },
     "esra-agents-skills.zip": {
       "kind": "gemini-skills",
       "root": "",
@@ -449,6 +464,31 @@
       "verification_status": "official-docs; package-contract-tested; live-integration-pending",
       "sources": [
         "https://antigravity.google/docs/plugins"
+      ],
+      "immutable_update_mode": "pinned",
+      "archive_update_mode": "manual-replace"
+    },
+    {
+      "id": "minimax-code",
+      "host": "MiniMax",
+      "surface": "MiniMax Code (mcode) CLI",
+      "artifact": "esra-agents-minimax-code.zip",
+      "installation_modes": [
+        "local-path",
+        "release-zip",
+        "git"
+      ],
+      "preferred_installation_mode": "local-path",
+      "stable_update_mode": "manual-replace",
+      "edge_update_mode": "manual-replace",
+      "immutable_install_mode": "tag-or-sha",
+      "hook_capability": "native",
+      "runtime_capability": "local",
+      "required_manifest": "adapters/minimax-code/adapter.json",
+      "external_publication_requirement": "none",
+      "verification_status": "official-docs; package-contract-tested; live-integration-pending",
+      "sources": [
+        "https://platform.minimax.io/docs/guides/minimax-code"
       ],
       "immutable_update_mode": "pinned",
       "archive_update_mode": "manual-replace"

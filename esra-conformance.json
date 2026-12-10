@@ -2,7 +2,7 @@
   "implementation": "esra-agents",
   "implementation_version": "0.4.1",
   "protocol_version": "1.2",
-  "runtime": "OpenAI, Claude Code, Grok Build, Antigravity, OpenClaw, and Hermes Agent adapters",
+  "runtime": "OpenAI, Claude Code, Grok Build, Antigravity, OpenClaw, Hermes Agent, and MiniMax Code adapters",
   "capabilities": {
     "cycle_review": {
       "status": "implemented",
@@ -79,6 +79,16 @@
         "tests/test_hermes_plugin.py"
       ],
       "notes": "Hermes 0.21 plugin doctor observed one tool and four hooks; model-backed cron runs remain a release gate."
+    },
+    "tactical_blindspot_joker": {
+      "status": "implemented",
+      "evidence": [
+        "skills/esra-joker/SKILL.md",
+        "runtime/esra_joker.py",
+        "tests/test_joker.py",
+        "tests/test_minimax_adapter.py"
+      ],
+      "notes": "Opt-in tactical loop with 2-call cap, reopenable exclusions, Controller receipts, and MiniMax Code (mcode) hook adapter; live mcode integration remains pending."
     },
     "installation_contract": {
       "status": "implemented",

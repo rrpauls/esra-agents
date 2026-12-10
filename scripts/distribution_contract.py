@@ -61,6 +61,53 @@ def matrix(data: dict | None = None) -> str:
     return "\n".join(lines) + "\n"
 
 
+FORBIDDEN_HOOK_SUBSTRINGS = ("prompt_text", "transcript_path", "tool_input", "tool_output", "$prompt")
+MINIMAX_HOOK_EVENTS = frozenset({"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"})
+
+
+def validate_minimax_hooks(label: str, text: str) -> list[str]:
+    errors: list[str] = []
+    lowered = text.lower()
+    for forbidden in FORBIDDEN_HOOK_SUBSTRINGS:
+        if forbidden in lowered:
+            errors.append(f"{label} mentions forbidden lifecycle content: {forbidden}")
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        return errors + [f"{label}: invalid JSON: {exc}"]
+    if not isinstance(data, dict):
+        return errors + [f"{label}: hook manifest must be a JSON object"]
+    if data.get("enabled") is not True:
+        errors.append(f"{label}: top-level enabled must be true")
+    hooks = data.get("hooks")
+    if not isinstance(hooks, dict) or not hooks:
+        return errors + [f"{label}: hooks must be a non-empty object"]
+    if "PostToolUseFailure" in hooks:
+        errors.append(f"{label}: PostToolUseFailure is unsupported by mcode")
+    unexpected = sorted(set(hooks) - MINIMAX_HOOK_EVENTS)
+    if unexpected:
+        errors.append(f"{label}: unsupported mcode hook events: {', '.join(unexpected)}")
+    for event_name, groups in hooks.items():
+        if not isinstance(groups, list) or not groups:
+            errors.append(f"{label}: {event_name} must define a non-empty group list")
+            continue
+        for group in groups:
+            handlers = group.get("hooks") if isinstance(group, dict) else None
+            if not isinstance(handlers, list) or not handlers:
+                errors.append(f"{label}: {event_name} group must define a non-empty hooks list")
+                continue
+            for handler in handlers:
+                if not isinstance(handler, dict) or handler.get("type") != "command":
+                    errors.append(f"{label}: {event_name} handler must have type=command")
+                    continue
+                if not isinstance(handler.get("command"), str) or not handler["command"].strip():
+                    errors.append(f"{label}: {event_name} handler missing command")
+                timeout = handler.get("timeout")
+                if type(timeout) is not int or not 1 <= timeout <= 10:
+                    errors.append(f"{label}: {event_name} handler timeout must be integer 1..10")
+    return errors
+
+
 def validate_contract(root: Path = ROOT) -> list[str]:
     data = contract(root)
     errors = []

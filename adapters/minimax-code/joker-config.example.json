@@ -1,0 +1,12 @@
+{
+  "mode": "tactical",
+  "auto_enable_models": [
+    "minimax-m3",
+    "minimax-m3.1-flash",
+    "gpt-6-luna"
+  ],
+  "allow_network_joker": false,
+  "sidecar_timeout_sec": 7,
+  "max_joker_calls": 2,
+  "changed_scope_threshold": 4
+}

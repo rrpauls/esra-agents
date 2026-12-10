@@ -19,7 +19,7 @@
   "interface": {
     "displayName": "ESRA Agents",
     "shortDescription": "Bounded evidence-driven improvement workflows",
-    "longDescription": "Five portable ESRA skills plus a privacy-preserving runtime and Codex lifecycle adapter.",
+    "longDescription": "Six portable ESRA skills plus a privacy-preserving runtime and Codex lifecycle adapter.",
     "developerName": "Robert Pauls",
     "category": "Developer Tools",
     "capabilities": [

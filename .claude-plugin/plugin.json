@@ -3,7 +3,7 @@
   "name": "esra-agents",
   "displayName": "ESRA Agents for Claude Code",
   "version": "0.4.1",
-  "description": "Five portable ESRA skills with a dependency-free local runtime and privacy-preserving Claude Code hooks.",
+  "description": "Six portable ESRA skills with a dependency-free local runtime and privacy-preserving Claude Code hooks.",
   "author": {
     "name": "Robert Pauls",
     "url": "https://github.com/rrpauls"

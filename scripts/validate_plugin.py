@@ -10,10 +10,22 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 try:
-    from .distribution_contract import version, validate_versions, validate_contract
+    from .distribution_contract import (
+        FORBIDDEN_HOOK_SUBSTRINGS,
+        validate_contract,
+        validate_minimax_hooks,
+        validate_versions,
+        version,
+    )
     from .sync_manifests import validate_marketplaces
 except ImportError:
-    from distribution_contract import version, validate_versions, validate_contract
+    from distribution_contract import (
+        FORBIDDEN_HOOK_SUBSTRINGS,
+        validate_contract,
+        validate_minimax_hooks,
+        validate_versions,
+        version,
+    )
     from sync_manifests import validate_marketplaces
 
 
@@ -43,9 +55,19 @@ def validate() -> list[str]:
     for relative in ("adapters/openai/hooks.json", "hooks/hooks.json"):
         text = (ROOT / relative).read_text(encoding="utf-8")
         json.loads(text)
-        for forbidden in ("prompt_text", "transcript_path", "tool_input", "tool_output", "$prompt"):
+        for forbidden in FORBIDDEN_HOOK_SUBSTRINGS:
             if forbidden in text.lower():
                 errors.append(f"{relative} mentions forbidden lifecycle content: {forbidden}")
+    for relative in ("adapters/minimax-code/hooks.json", "adapters/minimax-code/hooks.tactical.json"):
+        errors.extend(validate_minimax_hooks(relative, (ROOT / relative).read_text(encoding="utf-8")))
+    minimax_adapter = read("adapters/minimax-code/adapter.json")
+    if minimax_adapter.get("host") != "minimax" or minimax_adapter.get("native_lifecycle_hook") is not True:
+        errors.append("MiniMax Code adapter must declare host=minimax and native_lifecycle_hook=true")
+    if type(minimax_adapter.get("max_hook_timeout_sec")) is not int or minimax_adapter["max_hook_timeout_sec"] > 10:
+        errors.append("MiniMax Code adapter must declare max_hook_timeout_sec <= 10")
+    joker_example = read("adapters/minimax-code/joker-config.example.json")
+    if joker_example.get("allow_network_joker") is not False or joker_example.get("max_joker_calls") != 2:
+        errors.append("MiniMax Code joker-config.example.json must default allow_network_joker=false and max_joker_calls=2")
     hermes = read("adapters/hermes/adapter.json")
     if hermes.get("native_lifecycle_hook") is not True:
         errors.append("Hermes adapter must declare its native lifecycle hook")

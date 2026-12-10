@@ -2,17 +2,18 @@
 
 The dependency-free runtime provides explicit local commands for evidence
 records, trigger recommendations, baselines, bounded command comparisons,
-dashboards, audits, and oversight proposals. The five skills work without it;
+dashboards, audits, and oversight proposals. The six skills work without it;
 use it only when durable local state is explicitly requested.
 
 ## State resolution
 
-Pass `--host openai`, `--host claude`, or `--host hermes`. Resolution order is:
+Pass `--host` (`openai`, `claude`, `grok`, `hermes`, `openclaw`, `antigravity`,
+or `minimax`). Resolution order is:
 
 1. `--data-dir`;
 2. `ESRA_DATA_DIR`;
-3. host variable (`PLUGIN_DATA`, `CLAUDE_PLUGIN_DATA`, or `HERMES_HOME`);
-4. host default (`~/.codex/esra`, `~/.claude/esra`, or `~/.hermes/esra/data`).
+3. host variable (`PLUGIN_DATA`, `CLAUDE_PLUGIN_DATA`, `GROK_PLUGIN_DATA`, `HERMES_HOME`, `OPENCLAW_STATE_DIR`, or `MINIMAX_HOOKS_DATA`);
+4. host default (`~/.codex/esra`, `~/.claude/esra`, `~/.grok/esra`, `~/.hermes/esra/data`, `~/.openclaw/esra`, `~/.gemini/antigravity/esra`, or `~/.minimax/esra`).
 
 Directories are mode `0700` and state files are mode `0600` where supported.
 Symlinked state paths are refused.
@@ -70,3 +71,35 @@ evidence. The controller never treats its own confidence as evaluation.
 Direct `promote` is for a private agent-owned skill root. Native adapters use a
 host workflow: snapshot first, then Skill Workshop or `skill_manage`, then
 record activation only if the live text tree hashes to the evaluated revision.
+
+## Tactical Joker CLI (`runtime/esra_joker.py`)
+
+`runtime/esra_joker.py` provides the opt-in tactical blind-spot loop behind
+`esra-joker`. It caps interventions at two challenge beats per root task, tracks
+reopenable exclusions across R1 (Local) -> R2 (Structural) -> terminal R3 (Meta),
+and bridges bounded stall/escalation receipts into `esra-controller` when
+available.
+
+Commands:
+
+```bash
+# Hook entry point (defaults to silent observational mode unless --mode tactical)
+python3 runtime/esra_joker.py hook --host minimax --mode tactical
+
+# Manual challenge, state inspection, and reset
+python3 runtime/esra_joker.py challenge --host minimax --session task-1 --error-class test --scope src/app.py
+python3 runtime/esra_joker.py status --host minimax --session task-1
+python3 runtime/esra_joker.py reset --host minimax --session task-1
+```
+
+Optional local configuration lives in `<data-dir>/joker-config.json` (for
+example `$MINIMAX_HOOKS_DATA/joker-config.json` or `~/.minimax/esra/joker-config.json`)
+so hosts with stripped hook environments (`mcode`) do not depend on inherited
+shell variables:
+
+- `mode`: `"tactical"`
+- `auto_enable_models`: model allowlist (`["minimax-m3", "minimax-m3.1-flash", "gpt-6-luna"]`)
+- `allow_network_joker`: `false` by default (must be `true` plus an `https` or loopback `http` `endpoint` to enable the bounded 7-second sidecar request; failures fall back to deterministic local verdicts)
+- `sidecar_timeout_sec`: `7`
+- `max_joker_calls`: `2`
+- `changed_scope_threshold`: `4` (distinct edited scopes before `Stop` triggers a pre-done audit)

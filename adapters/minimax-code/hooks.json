@@ -1,0 +1,65 @@
+{
+  "enabled": true,
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "name": "ESRA observational lifecycle (SessionStart)",
+            "command": "python3 \"${PLUGIN_ROOT:-${MINIMAX_HOOKS_DIR}}/runtime/esra_hook.py\" --host minimax",
+            "timeout": 8
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "name": "ESRA observational lifecycle (UserPromptSubmit)",
+            "command": "python3 \"${PLUGIN_ROOT:-${MINIMAX_HOOKS_DIR}}/runtime/esra_hook.py\" --host minimax",
+            "timeout": 8
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "name": "ESRA observational lifecycle (PreToolUse)",
+            "command": "python3 \"${PLUGIN_ROOT:-${MINIMAX_HOOKS_DIR}}/runtime/esra_hook.py\" --host minimax",
+            "timeout": 8
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "name": "ESRA observational lifecycle (PostToolUse)",
+            "command": "python3 \"${PLUGIN_ROOT:-${MINIMAX_HOOKS_DIR}}/runtime/esra_hook.py\" --host minimax",
+            "timeout": 8
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "name": "ESRA observational lifecycle (Stop)",
+            "command": "python3 \"${PLUGIN_ROOT:-${MINIMAX_HOOKS_DIR}}/runtime/esra_hook.py\" --host minimax",
+            "timeout": 8
+          }
+        ]
+      }
+    ]
+  }
+}
