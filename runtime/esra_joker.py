@@ -108,6 +108,8 @@ def _observe(state: dict, event: dict) -> dict:
     error_class = _error_class(event.get("error_class"))
     error_hash = _hash(event.get("error_digest"))
     exit_code = result_fields.get("exit_code")
+    if event.get("host") == "minimax" and "out" in result_fields and type(result_fields.get("code")) is int:
+        exit_code = result_fields["code"]
     failed = (event.get("failed") or bool(error) or error_hash is not None or check is False
               or result_fields.get("is_error") is True or result_fields.get("isError") is True
               or result_fields.get("success") is False
@@ -170,7 +172,12 @@ def _observe(state: dict, event: dict) -> dict:
         state["ui_touched"] |= is_ui
     state["ui_touched"] |= event.get("ui_surface") is True
 
-    if tool in READ_TOOLS and not failed and result and not evidence:
+    # Structured nested tool calls are evidence of exploration; arbitrary wrapper
+    # output or source code does not establish what was executed.
+    nested = result_fields.get("out") if event.get("host") == "minimax" else None
+    nested_tool = nested.get("tool_name", "") if isinstance(nested, dict) else ""
+    is_read = tool in READ_TOOLS or (isinstance(nested_tool, str) and nested_tool.lower() in READ_TOOLS)
+    if is_read and result and not evidence:
         bounded = json.dumps(result, sort_keys=True, ensure_ascii=True)[:8192]
         evidence = digest((tool, scope_hash, bounded))
     new_investigation = evidence and evidence not in state["investigation_digests"]
@@ -180,7 +187,8 @@ def _observe(state: dict, event: dict) -> dict:
                 or new_investigation or any(changed) or bool(error_hash and error_hash != previous_error))
     if progress:
         state["steps_without_delta"] = 0
-    elif post_tool:
+    elif post_tool and (evidence or error_hash or event.get("progress") is False or
+                        (edit and result_fields.get("changed") is False)):
         state["steps_without_delta"] = min(3, state["steps_without_delta"] + 1)
 
     edits = state["recent_edit_digests"]
@@ -244,6 +252,8 @@ def _challenge(state: dict, kind: str, eligible: dict, observation: dict, event:
     if state["joker_calls_used"] == MAX_JOKER_CALLS and decision["verdict"] == "MISS":
         decision = _escalate(state, decision)
     state["last_verdict"] = decision["verdict"]
+    if decision["verdict"] in {"MISS", "ESCALATE"}:
+        state["steps_without_delta"] = 0
     return decision
 
 

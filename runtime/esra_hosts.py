@@ -76,6 +76,7 @@ def normalize_hook_event(host: str, payload: dict, event_override: str | None = 
     workspace = payload.get("cwd") or (workspaces[0] if isinstance(workspaces, list) and workspaces else None)
     tool_id = payload.get("tool_use_id") or payload.get("toolUseId") or payload.get("toolCallId")
     return {
+        "host": host,
         "event": event,
         "native_event": native if event else None,
         "session_id": payload.get("session_id") or payload.get("sessionId") or payload.get("conversationId"),

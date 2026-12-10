@@ -123,16 +123,34 @@ class JokerTests(unittest.TestCase):
         self.assertEqual(1, self.state()["joker_calls_used"])
 
     def test_no_delta_and_edit_oscillation(self):
-        self.assertEqual({}, self.hook())
-        self.assertEqual({}, self.hook())
-        self.assertEqual("MISS", self.hook()["verdict"])
-        self.assertEqual(3, self.state()["steps_without_delta"])
+        self.assertEqual({}, self.hook(progress=False))
+        self.assertEqual({}, self.hook(progress=False))
+        self.assertEqual("MISS", self.hook(progress=False)["verdict"])
+        self.assertEqual(0, self.state()["steps_without_delta"])
+        self.assertEqual({}, self.hook(progress=False))
+        self.assertEqual({}, self.hook(progress=False))
+        self.assertEqual("ESCALATE", self.hook(progress=False)["verdict"])
         self.path.unlink()
         self.hook(**ERROR)
         for scope in ("src/a.py", "src/b.py"):
             self.assertEqual({}, self.hook(edited=True, scope=scope))
         decision = self.hook(edited=True, scope="src/a.py")
         self.assertEqual("oscillating-edit", decision["new_exclusion_zone"]["reason_code"])
+
+    def test_minimax_wrapper_and_unknown_observations(self):
+        self.hook(tool_name="PTC", tool_response={"code": 0, "out": "test output"})
+        self.assertEqual(0, self.state()["steps_without_delta"])
+        self.assertIsNone(self.state()["failed_check"])
+        read = {"code": 0, "out": {"tool_name": "Read", "content": "file contents"}}
+        self.hook(tool_name="PTC", tool_response=read)
+        self.assertEqual(0, self.state()["steps_without_delta"])
+        self.hook(tool_name="PTC", tool_response=read)
+        self.assertEqual(1, self.state()["steps_without_delta"])
+        self.hook(tool_name="PTC", tool_response={"code": 2, "out": ""})
+        self.assertIsNotNone(self.state()["last_failure"])
+        self.assertEqual(0, self.state()["steps_without_delta"])
+        self.hook(tool_name="PTC", tool_response={"code": 2, "out": ""})
+        self.assertEqual(1, self.state()["joker_calls_used"])
 
     def test_new_failure_reopens_only_matching_exclusion(self):
         self.stall()
