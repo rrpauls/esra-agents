@@ -30,7 +30,8 @@ from scripts.distribution_contract import version
 from scripts.validate_distributions import validate
 
 HOSTS = {"codex": "openai", "claude": "claude", "grok": "claude",
-         "hermes": "hermes", "openclaw": "openclaw", "antigravity": "antigravity"}
+         "hermes": "hermes", "openclaw": "openclaw", "antigravity": "antigravity",
+         "minimax-code": "minimax-code"}
 
 
 def profile_env(profile: Path) -> dict[str, str]:
@@ -43,7 +44,7 @@ def profile_env(profile: Path) -> dict[str, str]:
                 "XDG_CONFIG_HOME": str(profile / ".config"), "XDG_CACHE_HOME": str(profile / ".cache"),
                 "PYTHONDONTWRITEBYTECODE": "1", "GIT_TERMINAL_PROMPT": "0",
                 "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull})
-    for name in (".codex", ".claude", ".hermes", ".openclaw", ".grok", ".config", ".cache"):
+    for name in (".codex", ".claude", ".hermes", ".openclaw", ".grok", ".minimax", ".minimax-code", ".config", ".cache"):
         (profile / name).mkdir(parents=True, exist_ok=True)
     return env
 
@@ -71,7 +72,9 @@ def run_command(command: list[str], env: dict[str, str], cwd: Path) -> tuple[str
             if command[1] == "inspect":
                 plugins = value["plugins"]
                 found = next(p for p in plugins if p["name"] == "esra-agents")
-                assert found["provides"]["skills"] == 5 and found["provides"]["hooks"] is True
+                skills = {path.parent.name for path in (ROOT / "skills").glob("*/SKILL.md")}
+                assert "esra-joker" in skills
+                assert found["provides"]["skills"] == len(skills) and found["provides"]["hooks"] is True
             else:
                 plugins = value["installed"] if isinstance(value, dict) else value
                 found = next(p for p in plugins if p.get("name") == "esra-agents" or str(p.get("id", "")).split("@", 1)[0] == "esra-agents")
@@ -79,7 +82,7 @@ def run_command(command: list[str], env: dict[str, str], cwd: Path) -> tuple[str
                 if isinstance(value, dict) and "pluginId" in found and "marketplaceName" in found:
                     assert found["installed"] is True and found["enabled"] is True
         except (ValueError, KeyError, TypeError, StopIteration, AssertionError):
-            expected = "identity/five skills/hooks" if command[1] == "inspect" else "identity/version/installation state"
+            expected = "identity/canonical skill count/hooks" if command[1] == "inspect" else "identity/version/installation state"
             return "FAIL", f"native discovery did not report the expected ESRA {expected}"
     return ("PASS" if result.returncode == 0 else "FAIL"), output[-4000:]
 
@@ -228,6 +231,9 @@ def commands(host: str, cli: str, plugin: Path, *, install: bool, source: str | 
     if host == "antigravity" and install:
         return [[cli, "plugin", "install", str(plugin)], [cli, "plugin", "list"],
                 [cli, "plugin", "uninstall", "esra-agents"]]
+    if host == "minimax-code" and install:
+        return [["/bin/sh", str(plugin / "adapters/minimax-code/install.sh"), "--user"],
+                [cli, "--version"]]
     return []
 
 
@@ -266,7 +272,9 @@ def main() -> int:
         results.append({"host": "packages", "status": "FAIL" if errors else "PASS", "detail": "; ".join(errors) or "all archive contracts and checksums"})
         if not errors:
             for host in [args.host] if args.host else HOSTS:
-                cli = args.hermes_cli if host == "hermes" and args.hermes_cli else shutil.which("agy" if host == "antigravity" else host)
+                cli = args.hermes_cli if host == "hermes" and args.hermes_cli else shutil.which(
+                    "mcode" if host == "minimax-code" else "agy" if host == "antigravity" else host
+                )
                 if not cli:
                     results.append({"host": host, "status": "SKIPPED", "detail": "host CLI unavailable"})
                     continue

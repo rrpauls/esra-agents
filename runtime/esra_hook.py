@@ -5,28 +5,34 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 
-from esra_runtime import record_lifecycle, resolve_data_dir
+try:
+    from .esra_hosts import HOSTS, effective_host, resolve_data_dir
+    from .esra_runtime import record_lifecycle
+except ImportError:
+    from esra_hosts import HOSTS, effective_host, resolve_data_dir
+    from esra_runtime import record_lifecycle
+
+
+class SilentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        raise ValueError(message)
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument("--host", choices=("openai", "claude", "grok", "hermes", "antigravity"), required=True)
+    parser = SilentParser(add_help=False)
+    parser.add_argument("--host", choices=HOSTS, required=True)
     parser.add_argument("--data-dir")
     parser.add_argument("--event", help="Override event name (useful for Antigravity)")
     try:
         args = parser.parse_args(argv)
-        if args.host == "claude" and os.environ.get("GROK_PLUGIN_ROOT"):
-            args.host = "grok"
+        host = effective_host(args.host)
         raw = sys.stdin.read()
         payload = json.loads(raw) if raw.strip() else {}
         if not isinstance(payload, dict):
             return 0
-        if args.event:
-            payload["hook_event_name"] = args.event
-        record_lifecycle(payload, args.host, resolve_data_dir(args.host, args.data_dir))
+        record_lifecycle(payload, host, resolve_data_dir(host, args.data_dir), args.event)
     except Exception:
         pass
     return 0

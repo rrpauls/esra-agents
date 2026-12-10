@@ -26,7 +26,7 @@ shasum -a 256 -c SHA256SUMS
 
 Extract the outer `esra-agents-skills.zip` or `esra-agents-claude-skills.zip`
 bundle and verify its inner checksums before uploading individual `zip/*.zip`.
-Each contains all five canonical skills and matching raw `markdown/*.md` files.
+Each contains all six canonical skills and matching raw `markdown/*.md` files.
 All local script hooks require Python 3.10+ in the host execution environment.
 The dependency-free hook entry point imports sibling runtime files directly;
 it does not depend on globally installed project packages.
@@ -42,7 +42,7 @@ this repair to be published before the following official-URL flow succeeds.
 1. Open the Plugins area in Codex Desktop and add a Git marketplace source.
 2. Enter exactly `https://github.com/rrpauls/esra-agents/` without a ref.
 3. Select the `esra-agents-edge` catalog and install `esra-agents` separately.
-4. Confirm the plugin is installed and enabled, with all five ESRA skills.
+4. Confirm the plugin is installed and enabled, with all six ESRA skills.
 
 The equivalent native commands are:
 
@@ -128,7 +128,7 @@ updateable. A synced plugin does not deploy Python into ChatGPT Web.
 ## Direct OpenAI plugin, ChatGPT Work and Agents API
 
 `esra-agents-openai-plugin.zip` contains one plugin root with portable and Codex
-manifests, five skills, hook resources and runtime. It is a direct plugin archive,
+manifests, six skills, hook resources and runtime. It is a direct plugin archive,
 separate from the backward-compatible marketplace wrapper. Upload where the host
 accepts a plugin archive; use the marketplace wrapper for local catalog installs.
 Full local/Work execution provides skills plus runtime/hooks only where scripts
@@ -259,7 +259,7 @@ local hooks, runtime, filesystem persistence or autonomous controller is deploye
 ## Hermes Agent / Desktop
 
 The repository root now exposes native `plugin.yaml` and a small Python entry
-point delegating to the existing adapter. Managed installation registers all five
+point delegating to the existing adapter. Managed installation registers all six
 skills, four hooks and the guarded controller. Explicit enablement is required.
 
 ```bash
@@ -363,6 +363,47 @@ only after host trust and Python provisioning. Relative command resolution and
 actual hook execution still require an Antigravity integration run.
 [Google's schema and installation paths](https://antigravity.google/docs/plugins).
 
+## MiniMax Code (`mcode` CLI)
+
+MiniMax Code (`mcode` v0.8.x) runs hooks through `/bin/sh` with a strict 10-second
+per-handler timeout limit, a fixed environment allowlist (`PATH`, `HOME`,
+`MINIMAX_HOOKS_DIR`, `MINIMAX_HOOKS_DATA`, `MINIMAX_PROJECT_DIR`), and five
+lifecycle events (`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`,
+`Stop` — `PostToolUseFailure` is not supported).
+
+Extract `esra-agents-minimax-code.zip` (or run from a repository checkout) and
+use the hardened POSIX installer `adapters/minimax-code/install.sh`, which
+refuses symlinked paths and silent overwrites:
+
+```bash
+# Default observational profile (silent lifecycle counters only):
+sh adapters/minimax-code/install.sh --user
+# Or project-scoped:
+sh adapters/minimax-code/install.sh --project /path/to/repo
+
+# Opt-in tactical Joker profile (Blind-Spot Hunt for MiniMax-M3 / MiniMax-M3.1-Flash):
+sh adapters/minimax-code/install.sh --user --profile tactical
+# Or project-scoped:
+sh adapters/minimax-code/install.sh --project /path/to/repo --profile tactical
+```
+
+`--user` installs `~/.minimax/hooks.json`, `~/.minimax/esra-runtime/`, and
+`~/.minimax/skills/esra-*`. `--project <dir>` installs `.minimax/hooks.json`,
+`.minimax/esra-runtime/`, and `.agents/skills/esra-*` (project hooks must also
+be turned on in MiniMax Code Settings → Hooks → Project). Because `mcode` strips
+inherited shell environment variables, `--profile tactical` writes
+`joker-config.json` from `adapters/minimax-code/joker-config.example.json` into
+`$MINIMAX_HOOKS_DATA/joker-config.json` (or `.minimax/esra/joker-config.json` /
+`~/.minimax/esra/joker-config.json`) when absent, with `"allow_network_joker": false`
+by default.
+
+All hook entries set `"timeout": 8`. To revert tactical mode back to silent
+observation or remove ESRA from MiniMax Code, replace `hooks.json` with the
+observational profile (or remove `.minimax/hooks.json`, `.minimax/esra-runtime/`,
+and the `esra-*` skill folders) and run `python3 runtime/esra_joker.py reset --host minimax`.
+Package contract tests verify the stripped-env lifecycle and installer; live
+interactive `mcode` dispatch remains pending.
+
 ## Generic Agent Skills consumers
 
 Copy individual canonical `skills/<name>/` folders or use the portable bundle
@@ -421,5 +462,6 @@ secrets or raw session identifiers are persisted.
 | Hermes / Agent / Desktop | git, local-path, release-zip, catalog-submission | manual-native / automatic-opt-in | native | local | native root/archive validation and registration; managed install/update/pin skipped: host package manager missing uv.lock |
 | OpenClaw / Gateway / CLI | git, local-path, release-zip, tarball, npm, catalog-submission | manual-native / manual-native | native | local | official-docs; package-contract-tested; live-integration-pending |
 | Google / Antigravity CLI / IDE / 2.0 custom | local-path, release-zip | manual-replace / manual-replace | native | local | official-docs; package-contract-tested; live-integration-pending |
+| MiniMax / MiniMax Code (mcode) CLI | local-path, release-zip, git | manual-replace / manual-replace | native | local | official-docs; package-contract-tested; live-integration-pending |
 | Agent Skills / Generic consumers | manual-upload, local-path, git | manual-replace / manual-replace | none | none | official-docs; package-contract-tested; live-integration-pending |
 <!-- distribution-matrix:end -->

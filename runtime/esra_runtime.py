@@ -24,8 +24,10 @@ from pathlib import Path
 from typing import Any, Iterable
 
 try:
+    from .esra_hosts import HOSTS, normalize_hook_event, resolve_data_dir
     from .esra_paths import refuse_symlink as _refuse_symlink, secure_dir, secure_open
 except ImportError:
+    from esra_hosts import HOSTS, normalize_hook_event, resolve_data_dir
     from esra_paths import refuse_symlink as _refuse_symlink, secure_dir, secure_open
 
 SAFE_ID = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$")
@@ -48,34 +50,6 @@ def digest(value: Any) -> str | None:
     if value in (None, ""):
         return None
     return hashlib.sha256(str(value).encode("utf-8")).hexdigest()[:16]
-
-
-def resolve_data_dir(host: str, override: str | None = None) -> Path:
-    if override:
-        raw = override
-    elif os.environ.get("ESRA_DATA_DIR"):
-        raw = os.environ["ESRA_DATA_DIR"]
-    elif host == "openai" and os.environ.get("PLUGIN_DATA"):
-        raw = os.environ["PLUGIN_DATA"]
-    elif host == "claude" and os.environ.get("CLAUDE_PLUGIN_DATA"):
-        raw = os.environ["CLAUDE_PLUGIN_DATA"]
-    elif host == "grok" and os.environ.get("GROK_PLUGIN_DATA"):
-        raw = os.environ["GROK_PLUGIN_DATA"]
-    elif host == "hermes":
-        home = Path(os.environ.get("HERMES_HOME", Path.home() / ".hermes"))
-        raw = str(home / "esra" / "data")
-    elif host == "claude":
-        raw = str(Path.home() / ".claude" / "esra")
-    elif host == "grok":
-        raw = str(Path.home() / ".grok" / "esra")
-    elif host == "antigravity":
-        raw = str(Path.home() / ".gemini" / "antigravity" / "esra")
-    else:
-        raw = str(Path.home() / ".codex" / "esra")
-    path = Path(raw).expanduser()
-    if path.is_symlink():
-        raise ValueError(f"refusing symlinked data directory: {path}")
-    return secure_dir(path)
 
 
 def atomic_json(path: Path, payload: Any) -> None:
@@ -138,19 +112,21 @@ def load_events(base: Path, limit: int | None = None) -> list[dict[str, Any]]:
     return records[-limit:] if limit is not None else records
 
 
-def record_lifecycle(payload: dict[str, Any], host: str, base: Path) -> dict[str, Any]:
+def record_lifecycle(payload: dict[str, Any], host: str, base: Path, event_override: str | None = None) -> dict[str, Any]:
     """Store an allowlisted lifecycle counter, never content or raw identifiers."""
-    workspace = payload.get("cwd", "")
-    if not workspace and payload.get("workspacePaths"):
-        workspace = payload["workspacePaths"][0]
+    event = normalize_hook_event(host, payload, event_override)
+    workspace = event["workspace"]
+    basename = Path(workspace).name if isinstance(workspace, str) else ""
+    identifiers = (event["session_id"], event["root_task_id"], event["turn_id"])
     return append_event(
         base,
         "lifecycle",
         host=host,
-        event=str(payload.get("hook_event_name") or payload.get("event") or "Unknown"),
-        session=digest(payload.get("session_id") or payload.get("sessionId") or payload.get("conversationId")),
-        turn=digest(payload.get("turn_id") or payload.get("turnId") or payload.get("stepIdx")),
-        workspace=Path(str(workspace)).name or None,
+        event=event["native_event"] or "Unknown",
+        canonical_event=event["event"],
+        session=digest(event["session_id"]),
+        turn=digest(event["turn_id"]),
+        workspace=basename if SAFE_ID.fullmatch(basename) and basename not in identifiers else None,
     )
 
 
@@ -496,7 +472,7 @@ def command_oversight(args: argparse.Namespace, base: Path) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Host-neutral ESRA evidence and experiment runtime")
-    parser.add_argument("--host", choices=("openai", "claude", "grok", "hermes", "antigravity"), default="openai")
+    parser.add_argument("--host", choices=HOSTS, default="openai")
     parser.add_argument("--data-dir")
     commands = parser.add_subparsers(dest="command", required=True)
 

@@ -1,0 +1,376 @@
+import io
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Event
+from unittest.mock import patch
+
+from runtime import esra_joker as joker
+from runtime import esra_joker_sidecar as sidecar
+from runtime.esra_controller import digest
+from runtime.esra_hosts import HOSTS, normalize_hook_event, resolve_data_dir
+from runtime.esra_joker_state import RETENTION_SECONDS
+
+ROOT = Path(__file__).resolve().parents[1]
+SESSION = "raw-session-joker-fixture"
+ERROR = {"error": "Check FAILED in fixture", "error_class": "test", "scope": "src/project.py"}
+
+
+class JokerTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.base = self.root / "host-data"
+        self.path = self.base / "joker" / (digest(("minimax", SESSION)) + ".json")
+
+    def hook(self, event="post_tool", **payload):
+        return joker.process_hook("minimax", {"session_id": SESSION, "event": event, **payload},
+                                  self.base, mode="tactical")
+
+    def state(self):
+        return json.loads(self.path.read_text())
+
+    def stall(self, **payload):
+        self.assertEqual({}, self.hook(**(ERROR | payload)))
+        return self.hook(**(ERROR | payload))
+
+    def invoke(self, script, command, *args, payload=None, env=None):
+        return subprocess.run(
+            [sys.executable, str(ROOT / "runtime" / script), *command, "--host", "minimax", *args],
+            input=json.dumps(payload if payload is not None else {}), text=True, capture_output=True,
+            env=env, check=False,
+        )
+
+    def test_registry_and_canonical_names(self):
+        self.assertEqual(("openai", "claude", "grok", "hermes", "openclaw", "antigravity", "minimax"), tuple(HOSTS))
+        for host, field, original, canonical in (
+            ("openai", "hook_event_name", "UserPromptSubmit", "user_prompt"),
+            ("claude", "hook_event_name", "PreToolUse", "pre_tool"),
+            ("grok", "hook_event_name", "PostToolUse", "post_tool"),
+            ("hermes", "event", "post_tool_call", "post_tool"),
+            ("openclaw", "event", "before_tool_call", "pre_tool"),
+            ("antigravity", "event", "PreInvocation", "user_prompt"),
+            ("minimax", "hookEventName", "SessionStart", "session_start"),
+            ("minimax", "hookEventName", "Stop", "pre_stop"),
+            ("minimax", "hookEventName", "SessionEnd", "session_end"),
+        ):
+            with self.subTest(host=host, original=original):
+                self.assertEqual(canonical, normalize_hook_event(host, {field: original})["event"])
+        self.assertEqual("session_end", normalize_hook_event("minimax", {"event": "Stop"}, "SessionEnd")["event"])
+
+    def test_minimax_state_precedence_and_observer_is_silent(self):
+        payload = {"hookEventName": "SessionStart", "sessionId": SESSION, "prompt": "private"}
+        env = os.environ | {"MINIMAX_HOOKS_DATA": str(self.base), "PLUGIN_DATA": str(self.root / "generic")}
+        env.pop("ESRA_DATA_DIR", None)
+        with patch.dict(os.environ, env, clear=True):
+            self.assertEqual(self.base, resolve_data_dir("minimax"))
+            with patch.dict(os.environ, {"ESRA_DATA_DIR": str(self.root / "esra")}):
+                self.assertEqual(self.root / "esra", resolve_data_dir("minimax"))
+                self.assertEqual(self.root / "explicit", resolve_data_dir("minimax", str(self.root / "explicit")))
+        result = self.invoke("esra_hook.py", [], payload=payload, env=env)
+        self.assertEqual((0, "", ""), (result.returncode, result.stdout, result.stderr))
+        record = json.loads((self.base / "events.jsonl").read_text())
+        self.assertEqual(("minimax", "SessionStart", "session_start"),
+                         (record["host"], record["event"], record["canonical_event"]))
+        self.assertNotEqual(SESSION, record["session"])
+        result = self.invoke("esra_joker.py", ["hook"], payload=payload, env=env)
+        self.assertEqual((0, "", ""), (result.returncode, result.stdout, result.stderr))
+        self.assertFalse((self.base / "joker").exists())
+
+    def test_healthy_turns_count_fresh_investigation_without_edits(self):
+        with patch("urllib.request.build_opener", side_effect=AssertionError("unexpected network")):
+            for index in range(8):
+                decision = self.hook(tool_name="Read", scope="src/project.py", tool_response=f"fresh result {index}")
+                self.assertEqual({}, joker.format_host_output("minimax", "post_tool", decision))
+            self.assertEqual({}, self.hook("pre_stop"))
+        self.assertEqual(0, self.state()["joker_calls_used"])
+        self.assertEqual(0, self.state()["steps_without_delta"])
+        self.assertEqual([], self.state()["changed_scope_digests"])
+
+    def test_repeated_error_and_zoom_ladder_stop_at_two_calls(self):
+        first = self.stall()
+        self.assertEqual(("MISS", 1), (first["verdict"], first["round"]))
+        self.assertIn("R1 Local", first["blind_spot_question"])
+        nudge = self.hook("pre_tool", edited=True, scope=ERROR["scope"], error_digest=first["evidence_ref"])
+        self.assertIn("R2 Structural", nudge["blind_spot_question"])
+        self.assertIn("is active", joker.format_host_output("minimax", "pre_tool", nudge)["systemMessage"])
+        self.assertEqual(1, self.state()["joker_calls_used"])
+        second = self.hook(**ERROR)
+        self.assertEqual(("ESCALATE", 3), (second["verdict"], second["round"]))
+        self.assertIn("R3 Meta", second["blind_spot_question"])
+        packet = second["exclusion_packet"]
+        self.assertEqual([1, 2], packet["rounds_exhausted"])
+        self.assertEqual([1, 2], [zone["round"] for zone in packet["closed_zones"]])
+        self.assertEqual("PostToolUse", joker.format_host_output("minimax", "post_tool", second)
+                         ["hookSpecificOutput"]["hookEventName"])
+        for index in range(5):
+            self.assertEqual({}, self.hook(turn_id=str(index), **ERROR))
+        self.assertEqual(joker.MAX_JOKER_CALLS, self.state()["joker_calls_used"])
+
+    def test_normalizes_error_and_triggers_from_distinct_events(self):
+        one = ERROR | {"event_id": "id-1"}
+        self.assertEqual({}, self.hook(**one))
+        self.assertEqual({}, self.hook(**one))
+        self.assertEqual("MISS", self.hook(**(ERROR | {"event_id": "id-2", "error": " check  failed IN fixture\n"}))["verdict"])
+        self.assertEqual(1, self.state()["joker_calls_used"])
+
+    def test_no_delta_and_edit_oscillation(self):
+        self.assertEqual({}, self.hook())
+        self.assertEqual({}, self.hook())
+        self.assertEqual("MISS", self.hook()["verdict"])
+        self.assertEqual(3, self.state()["steps_without_delta"])
+        self.path.unlink()
+        self.hook(**ERROR)
+        for scope in ("src/a.py", "src/b.py"):
+            self.assertEqual({}, self.hook(edited=True, scope=scope))
+        decision = self.hook(edited=True, scope="src/a.py")
+        self.assertEqual("oscillating-edit", decision["new_exclusion_zone"]["reason_code"])
+
+    def test_new_failure_reopens_only_matching_exclusion(self):
+        self.stall()
+        self.hook("pre_tool", scope="src/other.py", error="Unrelated failure")
+        self.assertTrue(self.state()["exclusion_register"][0]["active"])
+        output = self.hook("pre_tool", edited=True, scope=ERROR["scope"], error="Different failure")
+        self.assertEqual({}, output)
+        self.assertFalse(self.state()["exclusion_register"][0]["active"])
+        self.assertEqual(1, self.state()["joker_calls_used"])
+
+    def test_fresh_anomaly_reopens_lock_and_survives_escalation(self):
+        self.stall()
+        signal = {"signal_code": "artifact-mismatch", "evidence_digest": digest("artifact observation"),
+                  "raw": "private anomaly prose"}
+        self.assertEqual({}, self.hook("pre_tool", edited=True, scope=ERROR["scope"], anomaly_signal=signal))
+        self.assertFalse(self.state()["exclusion_register"][0]["active"])
+        packet = self.hook(**ERROR)["exclusion_packet"]
+        self.assertFalse(packet["closed_zones"][0]["active"])
+        self.assertEqual("artifact-mismatch", packet["anomaly_signals"][0]["signal_code"])
+        self.assertNotIn(signal["raw"], json.dumps(packet))
+
+    def test_audit_is_neutral_once_with_ui_or_configured_scope_count(self):
+        self.hook(edited=True, scope="page.css")
+        decision = self.hook("pre_stop")
+        self.assertEqual(("pre_done_audit", "PASS"), (decision["kind"], decision["verdict"]))
+        self.assertEqual({}, joker.format_host_output("minimax", "pre_stop", decision))
+        self.assertEqual({}, self.hook("pre_stop"))
+        self.path.unlink()
+        (self.base / "joker-config.json").write_text('{"changed_scope_threshold": 2}')
+        self.hook(edited=True, scope="a.py")
+        self.hook(edited=True, scope="a.py")
+        self.assertEqual({}, self.hook("pre_stop"))
+        self.hook(edited=True, scope="b.py")
+        self.assertEqual("PASS", self.hook("pre_stop")["verdict"])
+
+    def test_failed_check_can_veto_and_passing_check_can_clear_it(self):
+        self.hook(check_passed=False, error_class="check", ui_surface=True)
+        decision = self.hook("pre_stop")
+        self.assertEqual("MISS", decision["verdict"])
+        self.assertIn("systemMessage", joker.format_host_output("minimax", "pre_stop", decision))
+        self.path.unlink()
+        self.hook(check_passed=False, error_class="check", ui_surface=True)
+        self.hook(check_passed=True)
+        self.assertEqual("PASS", self.hook("pre_stop")["verdict"])
+
+    def test_unsupported_veto_is_inconclusive_and_silent(self):
+        for reference in (None, "", "  ", digest("unrelated")):
+            response = {"verdict": "MISS", "evidence_ref": reference, "blind_spot_question": "private plan"}
+            with self.subTest(reference=reference), patch.object(joker, "request_verdict", return_value=response):
+                decision = self.stall()
+                self.assertEqual("INCONCLUSIVE", decision["verdict"])
+                self.assertEqual("INCONCLUSIVE", self.state()["last_verdict"])
+                self.assertEqual({}, joker.format_host_output("minimax", "post_tool", decision))
+                self.assertNotIn("private plan", json.dumps(decision))
+                self.path.unlink()
+
+    def test_sidecar_accepts_only_observed_digest_and_local_question(self):
+        def answer(_config, _decision, eligible, _event):
+            return {"verdict": "MISS", "evidence_ref": next(iter(eligible)),
+                    "blind_spot_question": "1. Change everything\n2. Apply this patch",
+                    "new_exclusion_zone": "arbitrary private text"}
+        with patch.object(joker, "request_verdict", side_effect=answer):
+            decision = self.stall()
+        question = decision["blind_spot_question"]
+        self.assertEqual("MISS", decision["verdict"])
+        self.assertLess(question.index("Inhale + Capture"), question.index("Exhale"))
+        self.assertLessEqual(len(question), 320)
+        self.assertNotIn("Change everything", json.dumps(decision))
+        self.assertNotIn("arbitrary private text", json.dumps(decision))
+
+    def test_sidecar_redacts_and_network_is_explicit(self):
+        config = {"endpoint": "https://reviewer.example.invalid/joker"}
+        (self.base).mkdir()
+        path = self.base / "joker-config.json"
+        path.write_text(json.dumps(config))
+        with patch("urllib.request.build_opener", side_effect=AssertionError("opt-in required")):
+            self.assertEqual("PASS", self.hook("pre_stop", ui_surface=True)["verdict"])
+        self.path.unlink()
+        path.write_text(json.dumps(config | {"allow_network_joker": True}))
+        with patch("urllib.request.build_opener") as build:
+            build.return_value.open.return_value = io.BytesIO(b'{"verdict":"PASS"}')
+            self.assertEqual("PASS", self.hook("pre_stop", ui_surface=True, excerpts=[
+                f"session {SESSION} bearer AHIDDEN token=BHIDDEN"
+            ])["verdict"])
+            request = build.return_value.open.call_args.args[0]
+            self.assertEqual(7, build.return_value.open.call_args.kwargs["timeout"])
+        self.assertIn(b"[REDACTED]", request.data)
+        self.assertIn(b"Prefer PASS", request.data)
+        for raw in (SESSION, "AHIDDEN", "BHIDDEN"):
+            self.assertNotIn(raw.encode(), request.data)
+
+    def test_sidecar_timeout_defaults_and_ceiling(self):
+        config = {"allow_network_joker": True, "endpoint": "https://reviewer.example.invalid/joker"}
+        decision = {"kind": "pre_done_audit", "round": 1}
+        for configured in (0, -1, True, "2", 12, float("nan")):
+            with self.subTest(configured=configured), patch("urllib.request.build_opener") as build:
+                build.return_value.open.return_value = io.BytesIO(b'{"verdict":"PASS"}')
+                self.assertEqual({"verdict": "PASS"},
+                                 sidecar.request_verdict(config | {"sidecar_timeout_sec": configured}, decision, {}, {}))
+                self.assertEqual(7, build.return_value.open.call_args.kwargs["timeout"])
+
+    def test_offline_fallback_for_sidecar_failures_and_deadline(self):
+        self.base.mkdir()
+        (self.base / "joker-config.json").write_text(json.dumps({
+            "allow_network_joker": True, "endpoint": "https://reviewer.example.invalid/joker",
+            "sidecar_timeout_sec": 0.02,
+        }))
+        for error in (TimeoutError(), OSError("down")):
+            with patch("urllib.request.build_opener", side_effect=error):
+                self.assertEqual("MISS", self.stall()["verdict"])
+                self.path.unlink()
+        with patch("urllib.request.build_opener") as build:
+            release = Event()
+            started = Event()
+
+            def slow(*args, **kwargs):
+                started.set()
+                release.wait(timeout=2)
+                return io.BytesIO(b'{"verdict":"INCONCLUSIVE"}')
+            build.return_value.open.side_effect = slow
+            try:
+                self.assertEqual("MISS", self.stall()["verdict"])
+                self.assertTrue(started.wait(timeout=2))
+                self.assertEqual(0.02, build.return_value.open.call_args.kwargs["timeout"])
+            finally:
+                release.set()
+
+    def test_recursion_guards_suppress_without_state(self):
+        ignored = {"ignored": True, "reason": "recursion-suppressed"}
+        self.assertEqual(ignored, self.hook(correlation_id="esra:local"))
+        self.assertEqual(ignored, self.hook(esra_generated=True))
+        with patch.dict(os.environ, {"ESRA_ORIGIN": "esra"}):
+            self.assertEqual(ignored, self.hook())
+        self.assertFalse(self.base.exists())
+
+    def test_root_budget_persists_across_deliveries_and_concurrent_hooks(self):
+        events = [{"session_id": f"child-{i}", "root_task_id": SESSION, "event_id": f"delivery-{i}"}
+                  for i in range(12)]
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            outcomes = list(pool.map(lambda row: self.hook(**(ERROR | row)), events + events))
+        self.assertCountEqual(["MISS", "ESCALATE"], [row["verdict"] for row in outcomes if row])
+        self.assertEqual(2, self.state()["joker_calls_used"])
+        self.assertEqual({"kind": "prime"}, self.hook("session_start"))
+        self.assertEqual({}, self.hook("session_start"))
+        self.assertEqual(2, self.state()["joker_calls_used"])
+
+    def test_privacy_and_strategic_bridge(self):
+        controller = self.root / "esra-controller"
+        controller.mkdir()
+        private = {
+            "prompt": "PRIVATE PROMPT", "transcript": "PRIVATE TRANSCRIPT", "stdout": "PRIVATE STDOUT",
+            "cwd": "/var/private/sandbox", "tool_input": {"token": "PRIVATE TOKEN"},
+            "tool_output": "PRIVATE TOOL RESULT", "error": "PRIVATE ERROR",
+        }
+        observer = {"session_id": SESSION, "event": "PRIVATE EVENT", **private}
+        self.base.mkdir()
+        self.assertEqual({}, joker.process_hook("minimax", observer, self.base))
+        self.stall(**private)
+        self.assertEqual("ESCALATE", self.hook(**(ERROR | private))["verdict"])
+        events = [json.loads(row) for row in (controller / "events.jsonl").read_text().splitlines()]
+        self.assertEqual(["tactical_stall", "tactical_escalate"], [row["event_type"] for row in events])
+        self.assertTrue(all(row["outcome"] == "failure" and row["failure_fingerprint"] and row["evidence_digest"]
+                            for row in events))
+        all_data = self.path.read_text() + (controller / "events.jsonl").read_text() + (self.base / "events.jsonl").read_text()
+        for fragment in (*[value for key, value in private.items() if isinstance(value, str)],
+                         "PRIVATE EVENT", "PRIVATE TOKEN", SESSION, ERROR["scope"]):
+            self.assertNotIn(fragment, all_data)
+        if os.name != "nt":
+            self.assertEqual(0o600, stat.S_IMODE(self.path.stat().st_mode))
+            self.assertEqual(0o700, stat.S_IMODE(self.path.parent.stat().st_mode))
+
+    def test_bridge_discovers_native_controller(self):
+        for host, variable, relative in (
+            ("hermes", "HERMES_HOME", "esra/data"),
+            ("openclaw", "OPENCLAW_STATE_DIR", "esra"),
+        ):
+            with self.subTest(host=host):
+                home = self.root / host
+                controller = home / "esra-controller"
+                controller.mkdir(parents=True)
+                base = home / relative
+                payload = {"session_id": SESSION, "event": "PostToolUse", **ERROR}
+                with patch.dict(os.environ, {variable: str(home)}):
+                    for _ in range(3):
+                        joker.process_hook(host, payload, base, mode="tactical")
+                records = [json.loads(row) for row in (controller / "events.jsonl").read_text().splitlines()]
+                self.assertEqual(["tactical_stall", "tactical_escalate"], [row["event_type"] for row in records])
+                self.assertEqual({host}, {row["host"] for row in records})
+
+    def test_refuses_linked_state_and_backslash_scope(self):
+        self.base.mkdir()
+        joker_dir = self.base / "joker"
+        target = self.root / "target"
+        joker_dir.symlink_to(target, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            self.hook()
+        target.mkdir()
+        with self.assertRaises(ValueError):
+            self.hook()
+        self.assertEqual([], list(target.iterdir()))
+        joker_dir.unlink()
+        self.hook()
+        with self.assertRaises(ValueError):
+            self.hook(edited=True, scope=r"a\..\outside.py")
+        original = self.path.read_bytes()
+        hardlink = target / "outside.json"
+        os.link(self.path, hardlink)
+        with self.assertRaises(ValueError):
+            self.hook()
+        self.assertEqual(original, hardlink.read_bytes())
+        self.path.unlink()
+        self.path.symlink_to(target / "missing.json")
+        with self.assertRaises(ValueError):
+            self.hook()
+        self.assertFalse((target / "missing.json").exists())
+
+    def test_cli_challenge_status_reset_and_prune(self):
+        tactical = ("--data-dir", str(self.base), "--mode", "tactical")
+        payload = {"sessionId": SESSION, "hookEventName": "SessionStart"}
+        prime = self.invoke("esra_joker.py", ["hook"], *tactical, payload=payload)
+        self.assertEqual((0, ""), (prime.returncode, prime.stderr))
+        self.assertEqual("SessionStart", json.loads(prime.stdout)["hookSpecificOutput"]["hookEventName"])
+        replay = self.invoke("esra_joker.py", ["hook"], *tactical, payload=payload)
+        self.assertEqual((0, "", ""), (replay.returncode, replay.stdout, replay.stderr))
+        for command in ("challenge", "status", "reset"):
+            result = self.invoke("esra_joker.py", [command], "--data-dir", str(self.base), "--session", SESSION)
+            self.assertEqual(0, result.returncode, result.stderr)
+            reply = json.loads(result.stdout)
+            expected = {"challenge": ("verdict", "PASS"), "status": ("joker_calls_used", 1), "reset": ("reset", 1)}
+            key, value = expected[command]
+            self.assertEqual(value, reply[key])
+        self.assertFalse(self.path.exists())
+        self.hook()
+        expired = time.time() - RETENTION_SECONDS - 1
+        os.utime(self.path, (expired, expired))
+        self.hook("session_start", session_id="new-root")
+        self.assertFalse(self.path.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

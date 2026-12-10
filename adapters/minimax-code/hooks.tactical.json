@@ -1,0 +1,65 @@
+{
+  "enabled": true,
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "name": "ESRA tactical Joker (SessionStart)",
+            "command": "python3 \"${PLUGIN_ROOT:-${MINIMAX_HOOKS_DIR}}/runtime/esra_joker.py\" hook --host minimax --mode tactical",
+            "timeout": 8
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "name": "ESRA tactical Joker (UserPromptSubmit)",
+            "command": "python3 \"${PLUGIN_ROOT:-${MINIMAX_HOOKS_DIR}}/runtime/esra_joker.py\" hook --host minimax --mode tactical",
+            "timeout": 8
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "name": "ESRA tactical Joker (PreToolUse)",
+            "command": "python3 \"${PLUGIN_ROOT:-${MINIMAX_HOOKS_DIR}}/runtime/esra_joker.py\" hook --host minimax --mode tactical",
+            "timeout": 8
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "name": "ESRA tactical Joker (PostToolUse)",
+            "command": "python3 \"${PLUGIN_ROOT:-${MINIMAX_HOOKS_DIR}}/runtime/esra_joker.py\" hook --host minimax --mode tactical",
+            "timeout": 8
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "name": "ESRA tactical Joker (Stop)",
+            "command": "python3 \"${PLUGIN_ROOT:-${MINIMAX_HOOKS_DIR}}/runtime/esra_joker.py\" hook --host minimax --mode tactical",
+            "timeout": 8
+          }
+        ]
+      }
+    ]
+  }
+}

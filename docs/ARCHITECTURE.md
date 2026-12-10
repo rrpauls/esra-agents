@@ -11,8 +11,28 @@ adapters/openai/        OpenAI lifecycle mapping and plugin extension
 hooks.json              Antigravity lifecycle mapping
 adapters/openclaw/      native OpenClaw hooks and Skill Workshop gate
 adapters/hermes/        native Hermes plugin, installer, and legacy-name map
+adapters/minimax-code/  MiniMax Code (mcode) observational/tactical hooks and installer
 distributions/          generated host release artifacts
 ```
+
+## Three-loop architecture
+
+ESRA separates cadence and authority across three bounded loops (see [ADR 0010](oversight/0010-tactical-joker-loop-and-minimax-adapter.md)):
+
+1. **Tactical in-flight loop (`esra-joker` + `runtime/esra_joker.py`).**
+   Opt-in only. Intervenes at most twice per root task on observable stalls
+   (repeated identical errors, edit oscillation, or zero-delta turns) or risky
+   UI/large-scope completion. Enforces Inhale + Capture + Exhale across an R1
+   (Local) -> R2 (Structural) -> terminal R3 (Meta) escalation ladder, with
+   reopenable exclusions and evidence-gated vetoes while the worker keeps
+   execution ownership.
+2. **Task-time evidence loop (`runtime/esra_hook.py` + `runtime/esra_runtime.py`).**
+   Silent, fail-open, non-steering lifecycle recording using allowlisted
+   metadata and digests only. Remains the default profile across hosts.
+3. **Strategic cross-session loop (`runtime/esra_controller.py`).**
+   Ingests bounded stall and escalation receipts from tactical hooks as
+   observations only; receipts grant no authority to write skills, change
+   policy, or promote a candidate without the evaluated controller gates.
 
 ## Improvement propagation boundary
 

@@ -19,9 +19,9 @@ except ImportError:
     from build_distributions import ROOT, build
 
 try:
-    from .distribution_contract import contract, version
+    from .distribution_contract import contract, validate_minimax_hooks, version
 except ImportError:
-    from distribution_contract import contract, version
+    from distribution_contract import contract, validate_minimax_hooks, version
 
 EXPECTED = {
     name: {f"{value['root']}/{p}" if value["root"] else p for p in value["required_files"]}
@@ -153,6 +153,15 @@ def validate_package(name: str, archive: ZipFile) -> list[str]:
             errors.append("Claude archive marketplace version drift")
         if "${CLAUDE_PLUGIN_ROOT}/runtime/esra_hook.py" not in read("hooks/hooks.json").decode():
             errors.append("Claude archive hooks do not resolve from the plugin root")
+    if name == "esra-agents-minimax-code.zip":
+        for hook_file in ("adapters/minimax-code/hooks.json", "adapters/minimax-code/hooks.tactical.json"):
+            errors.extend(validate_minimax_hooks(f"{name}:{hook_file}", read(hook_file).decode()))
+        for meta_file in ("adapters/minimax-code/adapter.json", "adapters/minimax-code/joker-config.example.json"):
+            if not isinstance(json.loads(read(meta_file)), dict):
+                errors.append(f"{name}: {meta_file} must be a JSON object")
+        installer = archive.getinfo(f"{root}/adapters/minimax-code/install.sh")
+        if not ((installer.external_attr >> 16) & 0o111):
+            errors.append(f"{name}: adapters/minimax-code/install.sh must be executable")
     if spec["kind"] == "web":
         allowed = {"plugin.json", ".codex-plugin/plugin.json", "VERSION", "LICENSE", "NOTICE", "INSTALL.md"}
         if any(p[len(root)+1:] not in allowed and not p[len(root)+1:].startswith("skills/") for p in names):

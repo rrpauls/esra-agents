@@ -1,0 +1,21 @@
+{
+  "host": "minimax",
+  "surface": "MiniMax Code (mcode) CLI",
+  "default_home": "~/.minimax",
+  "minimum_host_version": "0.8.0",
+  "native_lifecycle_hook": true,
+  "events": [
+    "SessionStart",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+    "Stop"
+  ],
+  "profiles": {
+    "observational": "hooks.json",
+    "tactical": "hooks.tactical.json"
+  },
+  "max_hook_timeout_sec": 10,
+  "default_hook_timeout_sec": 8,
+  "env_allowlist_notes": "mcode executes hooks under /bin/sh with a fixed environment allowlist (PATH, HOME, MINIMAX_HOOKS_DIR, MINIMAX_HOOKS_DATA, MINIMAX_PROJECT_DIR); persistent tactical configuration must live in $MINIMAX_HOOKS_DATA/joker-config.json (~/.minimax/esra/joker-config.json) rather than inherited shell environment variables."
+}

@@ -5,10 +5,24 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from runtime.esra_export import export_events
+from runtime.esra_runtime import record_lifecycle
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class AdapterTests(unittest.TestCase):
+    def test_lifecycle_preserves_native_event_for_existing_consumers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            data_dir = Path(directory)
+            record_lifecycle({"hook_event_name": "Stop"}, "claude", data_dir)
+            stop = json.loads((data_dir / "events.jsonl").read_text())
+            self.assertEqual("Stop", stop["event"])
+            self.assertEqual("pre_stop", stop["canonical_event"])
+            exported = export_events(data_dir)[0]
+            self.assertEqual("observation", exported["event_type"])
+            self.assertEqual("Stop", exported["payload"]["event"])
+
     def test_hooks_are_silent_and_privacy_allowlisted(self):
         secret = "PRIVATE-PROMPT-CONTENT"
         with tempfile.TemporaryDirectory() as directory:

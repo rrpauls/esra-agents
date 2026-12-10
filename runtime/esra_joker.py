@@ -1,0 +1,480 @@
+#!/usr/bin/env python3
+"""Opt-in tactical challenges driven by bounded, privacy-safe observations."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path, PurePosixPath
+
+try:
+    from .esra_controller import Controller, HASH64, digest, safe_relative
+    from .esra_hosts import HOSTS, effective_host, normalize_hook_event, resolve_controller_dir, resolve_data_dir
+    from .esra_joker_sidecar import request_verdict
+    from .esra_joker_state import JokerState, locked, read_private_json
+    from .esra_paths import refuse_symlink
+except ImportError:
+    from esra_controller import Controller, HASH64, digest, safe_relative
+    from esra_hosts import HOSTS, effective_host, normalize_hook_event, resolve_controller_dir, resolve_data_dir
+    from esra_joker_sidecar import request_verdict
+    from esra_joker_state import JokerState, locked, read_private_json
+    from esra_paths import refuse_symlink
+
+MAX_JOKER_CALLS = 2
+MAX_SCOPES = 128
+DEFAULT_SCOPE_THRESHOLD = 4
+UI_SUFFIXES = {".css", ".scss", ".sass", ".html", ".jsx", ".tsx", ".svelte", ".vue", ".swift", ".xaml"}
+EDIT_TOOLS = {"edit", "write", "multiedit", "apply_patch", "replace", "writefile", "replace_file_content"}
+READ_TOOLS = {"read", "grep", "glob", "search", "read_file", "view_file", "grep_search", "web_search"}
+ERROR_CLASSES = {"assertion", "build", "check", "compile", "io", "lint", "runtime", "test", "timeout", "type", "validation"}
+ANOMALIES = {"artifact-mismatch", "environment-mismatch", "geometry-mismatch", "state-mismatch", "unexpected-output"}
+FRAMES = {
+    1: "R1 Local. Which component behavior could explain the observation?",
+    2: "R2 Structural. Which module seam, state flow, or interaction contract could explain it?",
+    3: "R3 Meta. Which premise, environment, artifact, or test could invalidate the current approach?",
+}
+
+
+def _hash(value: object) -> str | None:
+    return value if isinstance(value, str) and HASH64.fullmatch(value) else None
+
+
+def _identity(event: dict) -> str | None:
+    for key in ("root_task_id", "session_id"):
+        value = event.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    return None
+
+
+def _recursive(event: dict) -> bool:
+    correlation = event.get("correlation_id")
+    return (event.get("esra_generated") is True or os.environ.get("ESRA_ORIGIN") == "esra"
+            or isinstance(correlation, str) and correlation.startswith("esra:"))
+
+
+def _new_state(host: str, key: str) -> dict:
+    return {
+        "schema_version": 1, "session_hash": key, "host": host, "mode": "tactical", "updated_at": "",
+        "round": 0, "exclusion_register": [], "anomaly_signals": [], "recent_error_digests": [],
+        "recent_edit_digests": [], "steps_without_delta": 0, "joker_calls_used": 0, "ui_touched": False,
+        "exclusion_basis": {}, "event_digests": [], "investigation_digests": [], "changed_scope_digests": [],
+        "consecutive_failures": 0, "last_failure": None, "failed_check": None,
+        "edits_during_failure": 0, "challenged_rounds": [],
+        "primed": False, "audit_used": False, "terminal": False, "last_verdict": None,
+    }
+
+
+def _ring(items: list, item: object, size: int) -> None:
+    items.append(item)
+    del items[:-size]
+
+
+def _scope(value: object, workspace: object) -> tuple[str, bool] | None:
+    if not isinstance(value, str) or not value:
+        return None
+    # Paths identify scopes only. Joker never opens a touched file.
+    if value.startswith("/") and isinstance(workspace, str):
+        prefix = workspace.rstrip("/") + "/"
+        if value.startswith(prefix):
+            value = value[len(prefix):]
+    if value.startswith("/"):
+        value = "/" + safe_relative(value[1:])
+    else:
+        value = safe_relative(value.removeprefix("./"))
+    return digest(value), PurePosixPath(value).suffix.lower() in UI_SUFFIXES
+
+
+def _error_class(value: object) -> str:
+    return value if isinstance(value, str) and value in ERROR_CLASSES else "other"
+
+
+def _observe(state: dict, event: dict) -> dict:
+    """Consume one tool or audit observation and return its applicable evidence."""
+    tool = event.get("tool_name")
+    tool = tool.lower() if isinstance(tool, str) else ""
+    inputs = event.get("tool_input")
+    inputs = inputs if isinstance(inputs, dict) else {}
+    target = event.get("scope") or inputs.get("file_path") or inputs.get("path") or inputs.get("filePath")
+    scope = _scope(target, event.get("workspace"))
+    scope_hash = scope[0] if scope else None
+    edit = event.get("edited") is True or tool in EDIT_TOOLS
+    result = event.get("tool_result")
+    result_fields = result if isinstance(result, dict) else {}
+    error = event.get("error") or result_fields.get("error")
+    check = event.get("check_passed")
+    error_class = _error_class(event.get("error_class"))
+    error_hash = _hash(event.get("error_digest"))
+    exit_code = result_fields.get("exit_code")
+    failed = (event.get("failed") or bool(error) or error_hash is not None or check is False
+              or result_fields.get("is_error") is True or result_fields.get("isError") is True
+              or result_fields.get("success") is False
+              or type(exit_code) is int and exit_code != 0)
+    if failed and not error_hash:
+        normalized = " ".join(error[:2048].casefold().split()) if isinstance(error, str) else ""
+        error_hash = digest((error_class, tool, normalized or (exit_code if type(exit_code) is int else None)))
+    previous_error = state["last_failure"]
+
+    evidence = _hash(event.get("evidence_digest"))
+    signal = event.get("anomaly_signal")
+    if isinstance(signal, dict):
+        evidence = _hash(signal.get("evidence_digest")) or evidence
+        signal = signal.get("signal_code")
+    fresh_anomaly = False
+    if isinstance(signal, str) and signal in ANOMALIES and (anomaly_evidence := evidence or error_hash):
+        record = {"signal_code": signal, "scope_hash": scope_hash, "round": state["round"],
+                  "evidence_digest": anomaly_evidence}
+        if not any(all(row[key] == record[key] for key in ("signal_code", "scope_hash", "evidence_digest"))
+                   for row in state["anomaly_signals"]):
+            fresh_anomaly = True
+            _ring(state["anomaly_signals"], record, 8)
+
+    if error_hash or fresh_anomaly or check is True:
+        for zone in state["exclusion_register"]:
+            if scope_hash and zone["scope_hash"] != scope_hash:
+                continue
+            basis = state["exclusion_basis"][zone["zone_id"]]
+            if fresh_anomaly or check is True or error_hash != basis:
+                zone["active"] = False
+
+    post_tool = event["event"] == "post_tool"
+    if post_tool or error_hash:
+        state["consecutive_failures"] = (
+            min(5, state["consecutive_failures"] + 1) if error_hash == previous_error else 1
+        ) if error_hash else 0
+    if error_hash:
+        state["last_failure"] = error_hash
+        _ring(state["recent_error_digests"], error_hash, 5)
+        if error_hash != previous_error:
+            state["edits_during_failure"] = 0
+    if check is False:
+        state["failed_check"] = error_hash
+    if check is True:
+        state["failed_check"] = state["last_failure"] = None
+        state["consecutive_failures"] = 0
+        state["edits_during_failure"] = 0
+
+    changed = event.get("changed_scopes")
+    changed = [_scope(item, event.get("workspace")) for item in changed[:MAX_SCOPES]] if isinstance(changed, list) else []
+    if post_tool and edit and scope:
+        _ring(state["recent_edit_digests"], scope_hash, 6)
+        if state["last_failure"]:
+            state["edits_during_failure"] = min(3, state["edits_during_failure"] + 1)
+        if not failed and result_fields.get("changed") is not False and event.get("progress") is not False:
+            changed.append(scope)
+    for hashed, is_ui in filter(None, changed):
+        if hashed not in state["changed_scope_digests"]:
+            _ring(state["changed_scope_digests"], hashed, MAX_SCOPES)
+        state["ui_touched"] |= is_ui
+    state["ui_touched"] |= event.get("ui_surface") is True
+
+    if tool in READ_TOOLS and not failed and result and not evidence:
+        bounded = json.dumps(result, sort_keys=True, ensure_ascii=True)[:8192]
+        evidence = digest((tool, scope_hash, bounded))
+    new_investigation = evidence and evidence not in state["investigation_digests"]
+    if new_investigation:
+        _ring(state["investigation_digests"], evidence, 32)
+    progress = (check is True or event.get("progress") is True or fresh_anomaly
+                or new_investigation or any(changed) or bool(error_hash and error_hash != previous_error))
+    if progress:
+        state["steps_without_delta"] = 0
+    elif post_tool:
+        state["steps_without_delta"] = min(3, state["steps_without_delta"] + 1)
+
+    edits = state["recent_edit_digests"]
+    oscillating = post_tool and edit and scope_hash and state["edits_during_failure"] >= 3 and edits[-1] == edits[-3]
+    eligible = {}
+    if state["consecutive_failures"] >= 2 and error_hash:
+        eligible[error_hash] = "repeat-failure"
+    if oscillating:
+        eligible[digest(("oscillating-edit", edits[-3:], state["last_failure"]))] = "oscillating-edit"
+    if state["steps_without_delta"] >= 3 and post_tool:
+        eligible[digest(("no-delta", state["last_failure"], edits[-3:]))] = "no-delta"
+    return {"scope_hash": scope_hash, "edit": edit, "error_class": error_class, "eligible": eligible,
+            "progress": bool(progress)}
+
+
+def _decision(kind: str, level: int, verdict: str, evidence: str | None = None) -> dict:
+    return {
+        "kind": kind, "verdict": verdict, "round": level, "evidence_ref": evidence,
+        "blind_spot_question": (
+            f"Inhale + Capture by pausing edits and ranking up to three hypotheses. {FRAMES[level]} "
+            "Exhale with one cheap falsifiable check."
+        ),
+        "new_exclusion_zone": None,
+    }
+
+
+def _challenge(state: dict, kind: str, eligible: dict, observation: dict, event: dict, config: dict) -> dict:
+    # Depth is determined by the live exclusions and prior level, independently
+    # of whether the other budget slot was a neutral audit.
+    active = [zone for zone in state["exclusion_register"] if zone["active"]]
+    if kind == "stall_breaker":
+        level = 2 if active or (state["round"] == 1 and not state["exclusion_register"]) else 1
+    else:
+        level = max(1, state["round"])
+    evidence = next(iter(eligible), None)
+    decision = _decision(kind, level, "MISS" if evidence else "PASS", evidence)
+    response = request_verdict(config, decision, eligible, event)
+    if response:
+        verdict, reference = response.get("verdict"), _hash(response.get("evidence_ref"))
+        if verdict == "MISS":
+            if reference in eligible:
+                decision.update(verdict="MISS", evidence_ref=reference)
+            else:
+                decision.update(verdict="INCONCLUSIVE", evidence_ref=None)
+        elif verdict == "INCONCLUSIVE" or (verdict == "PASS" and not eligible):
+            decision.update(verdict=verdict, evidence_ref=None)
+
+    state["round"] = level
+    scope_hash = observation["scope_hash"]
+    if kind == "stall_breaker" and decision["verdict"] == "MISS" and level not in state["challenged_rounds"]:
+        state["challenged_rounds"].append(level)
+    if kind == "stall_breaker" and decision["verdict"] == "MISS" and scope_hash:
+        basis = state["last_failure"] or decision["evidence_ref"]
+        zone_id = f"r{level}-{digest((scope_hash, basis))}"
+        if zone_id not in state["exclusion_basis"]:
+            zone = {"zone_id": zone_id, "scope_hash": scope_hash, "round": level,
+                    "reason_code": eligible[decision["evidence_ref"]], "active": True}
+            state["exclusion_register"].append(zone)
+            state["exclusion_basis"][zone_id] = basis
+            decision["new_exclusion_zone"] = zone
+    if state["joker_calls_used"] == MAX_JOKER_CALLS and decision["verdict"] == "MISS":
+        decision = _escalate(state, decision)
+    state["last_verdict"] = decision["verdict"]
+    return decision
+
+
+def _escalate(state: dict, decision: dict) -> dict:
+    state["terminal"] = True
+    state["round"] = 3
+    return {
+        **_decision(decision["kind"], 3, "ESCALATE", decision["evidence_ref"]),
+        "new_exclusion_zone": decision["new_exclusion_zone"],
+        "exclusion_packet": {
+            "closed_zones": state["exclusion_register"], "anomaly_signals": state["anomaly_signals"],
+            "error_digests": state["recent_error_digests"],
+            "rounds_exhausted": sorted(state["challenged_rounds"]),
+        },
+    }
+
+
+def _lock_nudge(state: dict, observation: dict) -> dict:
+    zone = next((row for row in reversed(state["exclusion_register"])
+                 if row["active"] and row["scope_hash"] == observation["scope_hash"]), None)
+    if not zone or not observation["edit"]:
+        return {}
+    decision = _decision("lock_nudge", min(3, zone["round"] + 1), "MISS", state["exclusion_basis"][zone["zone_id"]])
+    return {**decision, "locked_zone": zone["zone_id"]}
+
+
+def _config(base: Path, override: Path | None) -> dict:
+    try:
+        value = read_private_json(override or base / "joker-config.json", {})
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _bridge(base: Path, override: Path | None, host: str, state: dict, decision: dict, observation: dict) -> None:
+    if decision["kind"] != "stall_breaker" and decision["verdict"] != "ESCALATE":
+        return
+    directory = (override or resolve_controller_dir(host, base)).expanduser()
+    try:
+        refuse_symlink(directory)
+        if override is None and not directory.is_dir():
+            return
+        with locked(directory / ".joker-ingest.lock"):
+            controller = Controller(directory)
+            controller.ingest({
+                "agent_id": f"{host}-joker", "host": host,
+                "event_type": "tactical_escalate" if decision["verdict"] == "ESCALATE" else "tactical_stall",
+                "outcome": "failure", "error_class": observation["error_class"],
+                "failure_fingerprint": state["last_failure"] or next(iter(observation["eligible"]), None),
+                "evidence_digest": decision["evidence_ref"] or next(iter(observation["eligible"]), None),
+            })
+    except (OSError, ValueError, KeyError, TypeError):
+        # The durable tactical transition survives an unavailable Controller.
+        pass
+
+
+def process_hook(host: str, payload: dict, base: Path, *, mode: str = "observational",
+                 event_override: str | None = None, config_path: Path | None = None,
+                 controller_state_dir: Path | None = None, manual: bool = False) -> dict:
+    event = normalize_hook_event(host, payload, event_override)
+    if _recursive(event):
+        return {"ignored": True, "reason": "recursion-suppressed"}
+    if mode == "observational":
+        try:
+            from .esra_runtime import record_lifecycle
+        except ImportError:
+            from esra_runtime import record_lifecycle
+        record_lifecycle(payload, host, base, event_override)
+        return {}
+    if mode != "tactical":
+        raise ValueError("unknown Joker lifecycle profile")
+    identity = _identity(event)
+    name = event["event"]
+    if not identity or name not in {"session_start", "pre_tool", "post_tool", "pre_stop"}:
+        return {}
+    key = digest((host, identity))
+    store = JokerState(base, host)
+    if name == "session_start":
+        store.prune()
+    with store.lock(key):
+        state = store.read(key) or _new_state(host, key)
+        if type(state["joker_calls_used"]) is not int or not 0 <= state["joker_calls_used"] <= MAX_JOKER_CALLS:
+            raise ValueError("invalid Joker budget")
+        supplied = event["event_id"]
+        if isinstance(supplied, str) and supplied:
+            delivery = digest((name, supplied))
+            if delivery in state["event_digests"]:
+                return {}
+            _ring(state["event_digests"], delivery, 128)
+        if name == "session_start":
+            if state["primed"]:
+                return {}
+            state["primed"] = True
+            store.save(key, state)
+            return {"kind": "prime"}
+
+        observation = _observe(state, event)
+        eligible = observation["eligible"]
+        decision: dict = {}
+        if not state["terminal"]:
+            config = _config(base, config_path) if name == "pre_stop" or eligible or manual else {}
+            threshold = config.get("changed_scope_threshold", DEFAULT_SCOPE_THRESHOLD)
+            if type(threshold) is not int or not 1 <= threshold <= MAX_SCOPES:
+                threshold = DEFAULT_SCOPE_THRESHOLD
+            audit = name == "pre_stop" and not state["audit_used"] and (
+                manual or state["ui_touched"] or len(state["changed_scope_digests"]) >= threshold
+            )
+            if audit and state["failed_check"]:
+                eligible = {state["failed_check"]: "failed-verification"}
+            forced_stall = manual and name == "post_tool" and state["last_failure"]
+            if forced_stall:
+                eligible = {state["last_failure"]: "reported-failure"}
+            reactive = name in {"post_tool", "pre_tool"} and bool(eligible)
+            if name == "pre_tool" and state["joker_calls_used"] < MAX_JOKER_CALLS:
+                decision = _lock_nudge(state, observation)
+            if not decision and (audit or reactive) and state["joker_calls_used"] < MAX_JOKER_CALLS:
+                state["audit_used"] |= audit
+                state["joker_calls_used"] += 1
+                if config.get("allow_network_joker") is True:
+                    # Preserve the reservation if a host interrupts the HTTP call.
+                    store.save(key, state)
+                kind = "pre_done_audit" if audit else "stall_breaker"
+                decision = _challenge(state, kind, eligible, observation, event, config)
+            elif not decision and (audit or reactive) and eligible:
+                kind = "pre_done_audit" if audit else "stall_breaker"
+                decision = _escalate(state, _decision(kind, 3, "ESCALATE", next(iter(eligible))))
+                state["last_verdict"] = decision["verdict"]
+        store.save(key, state)
+        if decision and decision["kind"] != "lock_nudge":
+            _bridge(base, controller_state_dir, host, state, decision, observation)
+    return decision
+
+
+def format_host_output(host: str, event: str | None, decision: dict) -> dict:
+    if host != "minimax" or not decision or decision.get("mode") == "observational":
+        return {}
+    if event == "session_start" and decision.get("kind") == "prime":
+        message = "Joker may challenge a proven stall or risky completion. The worker keeps execution ownership."
+        return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": message}}
+    if decision.get("verdict") not in {"MISS", "ESCALATE"}:
+        return {}
+    question = decision["blind_spot_question"]
+    if decision["verdict"] == "ESCALATE":
+        question = f"Joker budget exhausted. {question}"
+    if event == "pre_tool" and decision.get("kind") == "lock_nudge":
+        zone = decision["locked_zone"][:19]
+        return {"systemMessage": f"Joker exclusion {zone} is active. {question}"}
+    if event == "post_tool":
+        return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": question}}
+    if event == "pre_stop" or event == "pre_tool":
+        return {"systemMessage": question}
+    return {}
+
+
+def _inspect(base: Path, host: str, session: str | None, reset: bool) -> dict | list:
+    store = JokerState(base, host)
+    store.prune()
+    if session is not None:
+        keys = [digest((host, session))]
+    else:
+        keys = sorted(path.stem for path in store.root.glob("*.json") if HASH64.fullmatch(path.stem))
+    states = []
+    for key in keys:
+        with store.lock(key):
+            if session is None:
+                candidate = read_private_json(store.path(key))
+                if not isinstance(candidate, dict) or candidate.get("host") != host:
+                    continue
+            state = store.read(key)
+            if state is not None:
+                states.append(state)
+                if reset:
+                    store.path(key).unlink()
+    if reset:
+        return {"reset": len(states)}
+    return (states[0] if states else {}) if session is not None else states
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in ("hook", "challenge", "status", "reset"):
+        command = commands.add_parser(name)
+        command.add_argument("--host", required=True, choices=HOSTS)
+        command.add_argument("--data-dir")
+        if name in {"hook", "challenge"}:
+            command.add_argument("--config", type=Path)
+        if name != "hook":
+            command.add_argument("--session", required=name == "challenge")
+        if name == "hook":
+            command.add_argument("--event")
+            command.add_argument("--mode", choices=("observational", "tactical"), default="observational")
+            command.add_argument("--controller-state-dir", type=Path)
+        if name == "challenge":
+            command.add_argument("--error-class")
+            command.add_argument("--scope")
+            command.add_argument("--ui-surface", action="store_true")
+    args = parser.parse_args(argv)
+    host = effective_host(args.host)
+    try:
+        if args.command == "hook":
+            raw = sys.stdin.read(1024 * 1024 + 1)
+            if len(raw) > 1024 * 1024:
+                return 0
+            payload = json.loads(raw) if raw.strip() else {}
+            if not isinstance(payload, dict):
+                return 0
+            base = resolve_data_dir(host, args.data_dir)
+            decision = process_hook(host, payload, base, mode=args.mode, event_override=args.event,
+                                    config_path=args.config, controller_state_dir=args.controller_state_dir)
+            event = normalize_hook_event(host, payload, args.event)["event"]
+            output = format_host_output(host, event, decision) if args.mode == "tactical" else {}
+            if output:
+                print(json.dumps(output, sort_keys=True))
+            return 0
+        base = resolve_data_dir(host, args.data_dir)
+        if args.command == "challenge":
+            payload = {"session_id": args.session, "scope": args.scope, "ui_surface": args.ui_surface,
+                       "event": "post_tool" if args.error_class else "pre_stop",
+                       "failed": bool(args.error_class), "error_class": args.error_class}
+            output = process_hook(host, payload, base, mode="tactical", manual=True, config_path=args.config)
+        else:
+            output = _inspect(base, host, args.session, reset=args.command == "reset")
+        print(json.dumps(output, sort_keys=True))
+        return 0
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        if args.command == "hook":
+            return 0
+        print("Joker could not access valid local state.", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
