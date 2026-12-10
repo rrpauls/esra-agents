@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+umask 077
 
 usage() {
   cat <<'EOF'
@@ -100,6 +101,7 @@ for required in \
   "$ADAPTER_DIR/hooks.tactical.json" \
   "$ADAPTER_DIR/joker-config.example.json" \
   "$ADAPTER_DIR/adapter.json" \
+  "$PACKAGE_ROOT/runtime/esra_paths.py" \
   "$PACKAGE_ROOT/runtime/esra_hook.py" \
   "$PACKAGE_ROOT/runtime/esra_joker.py" \
   "$PACKAGE_ROOT/skills" \
@@ -171,11 +173,34 @@ else
   HOOKS_SRC="$ADAPTER_DIR/hooks.json"
 fi
 
-mkdir -p "$MINIMAX_ROOT" "$SKILLS_BASE"
-chmod 700 "$MINIMAX_ROOT" "$SKILLS_BASE" 2>/dev/null || true
+write_new_file() {
+  python3 -I - "$PACKAGE_ROOT/runtime" "$@" <<'PY'
+import os
+import sys
+from pathlib import Path
 
-sed 's|/runtime/|/esra-runtime/|g' "$HOOKS_SRC" > "$HOOKS_DEST"
-chmod 600 "$HOOKS_DEST"
+runtime, source, destination, kind, *directories = sys.argv[1:]
+sys.path.insert(0, runtime)
+from esra_paths import DESCRIPTOR_PATHS, secure_dir, secure_open
+
+try:
+    if not DESCRIPTOR_PATHS:
+        raise ValueError("the installer requires descriptor-relative file creation")
+    for directory in directories:
+        secure_dir(Path(directory))
+    data = Path(source).read_bytes()
+    if kind == "hooks":
+        data = data.replace(b"/runtime/", b"/esra-runtime/")
+    fd = secure_open(Path(destination), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        os.fchmod(stream.fileno(), 0o600)
+        stream.write(data)
+except (OSError, ValueError) as exc:
+    sys.exit(f"error: {exc}")
+PY
+}
+
+write_new_file "$HOOKS_SRC" "$HOOKS_DEST" hooks "$MINIMAX_ROOT" "$SKILLS_BASE"
 
 mkdir "$RUNTIME_DEST"
 chmod 700 "$RUNTIME_DEST"
@@ -211,10 +236,7 @@ for skill_dir in "$PACKAGE_ROOT"/skills/esra-*; do
 done
 
 if [ "$PROFILE" = "tactical" ] && [ ! -e "$CONFIG_DEST" ]; then
-  mkdir -p "$DATA_DIR"
-  chmod 700 "$DATA_DIR"
-  cp "$ADAPTER_DIR/joker-config.example.json" "$CONFIG_DEST"
-  chmod 600 "$CONFIG_DEST"
+  write_new_file "$ADAPTER_DIR/joker-config.example.json" "$CONFIG_DEST" config "$DATA_DIR"
 fi
 
 echo "Installed ESRA MiniMax Code ($PROFILE profile) in $MINIMAX_ROOT"

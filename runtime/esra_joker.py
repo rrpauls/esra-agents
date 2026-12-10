@@ -11,13 +11,13 @@ from pathlib import Path, PurePosixPath
 
 try:
     from .esra_controller import Controller, HASH64, digest, safe_relative
-    from .esra_hosts import HOSTS, effective_host, normalize_hook_event, resolve_data_dir
+    from .esra_hosts import HOSTS, effective_host, normalize_hook_event, resolve_controller_dir, resolve_data_dir
     from .esra_joker_sidecar import request_verdict
     from .esra_joker_state import JokerState, locked, read_private_json
     from .esra_paths import refuse_symlink
 except ImportError:
     from esra_controller import Controller, HASH64, digest, safe_relative
-    from esra_hosts import HOSTS, effective_host, normalize_hook_event, resolve_data_dir
+    from esra_hosts import HOSTS, effective_host, normalize_hook_event, resolve_controller_dir, resolve_data_dir
     from esra_joker_sidecar import request_verdict
     from esra_joker_state import JokerState, locked, read_private_json
     from esra_paths import refuse_symlink
@@ -281,7 +281,7 @@ def _config(base: Path, override: Path | None) -> dict:
 def _bridge(base: Path, override: Path | None, host: str, state: dict, decision: dict, observation: dict) -> None:
     if decision["kind"] != "stall_breaker" and decision["verdict"] != "ESCALATE":
         return
-    directory = (override or base.parent / "esra-controller").expanduser()
+    directory = (override or resolve_controller_dir(host, base)).expanduser()
     try:
         refuse_symlink(directory)
         if override is None and not directory.is_dir():

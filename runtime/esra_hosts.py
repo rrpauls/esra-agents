@@ -39,13 +39,18 @@ def effective_host(host: str) -> str:
     return "grok" if host == "claude" and os.environ.get("GROK_PLUGIN_ROOT") else host
 
 
+def _host_home(variable: str, default: str) -> Path:
+    value = os.environ.get(variable)
+    return Path(value).expanduser() if value else Path.home() / default
+
+
 def resolve_data_dir(host: str, override: str | None = None) -> Path:
     variables, home_variable, default = HOSTS[host]
     raw = override or next((os.environ[key] for key in ("ESRA_DATA_DIR", *variables) if os.environ.get(key)), None)
     if raw:
         path = Path(raw).expanduser()
-    elif home_variable and os.environ.get(home_variable):
-        path = Path(os.environ[home_variable]).expanduser().joinpath(*default[1:])
+    elif home_variable:
+        path = _host_home(home_variable, default[0]).joinpath(*default[1:])
     else:
         path = Path.home().joinpath(*default)
     if path.is_symlink():
@@ -53,18 +58,26 @@ def resolve_data_dir(host: str, override: str | None = None) -> Path:
     return secure_dir(path)
 
 
+def resolve_controller_dir(host: str, data_dir: Path) -> Path:
+    """Resolve the installed Controller location without creating it."""
+    _, home_variable, default = HOSTS[host]
+    root = _host_home(home_variable, default[0]) if home_variable else data_dir.parent
+    return root / "esra-controller"
+
+
 def normalize_hook_event(host: str, payload: dict, event_override: str | None = None) -> dict:
     """Return canonical routing and the tactical inputs allowed into memory."""
     if host not in HOSTS:
         raise ValueError("unknown hook host")
     native = event_override or payload.get("hook_event_name") or payload.get("hookEventName") or payload.get("event")
-    native = native.casefold() if isinstance(native, str) else ""
-    event = EVENT_NAMES.get(native)
+    folded = native.casefold() if isinstance(native, str) else ""
+    event = EVENT_NAMES.get(folded)
     workspaces = payload.get("workspacePaths")
     workspace = payload.get("cwd") or (workspaces[0] if isinstance(workspaces, list) and workspaces else None)
     tool_id = payload.get("tool_use_id") or payload.get("toolUseId") or payload.get("toolCallId")
     return {
         "event": event,
+        "native_event": native if event else None,
         "session_id": payload.get("session_id") or payload.get("sessionId") or payload.get("conversationId"),
         "root_task_id": payload.get("root_task_id") or payload.get("rootTaskId"),
         "turn_id": payload.get("turn_id") or payload.get("turnId") or payload.get("stepIdx"),
@@ -77,7 +90,7 @@ def normalize_hook_event(host: str, payload: dict, event_override: str | None = 
         "tool_name": payload.get("tool_name") or payload.get("toolName"),
         "tool_input": payload.get("tool_input") or payload.get("toolInput"),
         "tool_result": payload.get("tool_response", payload.get("toolResult", payload.get("tool_output"))),
-        "failed": native == "posttoolusefailure" or payload.get("failed") is True,
+        "failed": folded == "posttoolusefailure" or payload.get("failed") is True,
         "error": payload.get("error"),
         **{key: payload[key] for key in (
             "error_class", "error_digest", "scope", "changed_scopes", "edited", "ui_surface",

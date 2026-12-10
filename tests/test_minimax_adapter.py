@@ -325,6 +325,47 @@ class MiniMaxAdapterTests(unittest.TestCase):
             self.assertEqual((0, "", ""), (obs_run.returncode, obs_run.stdout, obs_run.stderr))
             self.assertTrue((user_data / "events.jsonl").is_file())
 
+    def test_installer_preserves_existing_json_destinations(self):
+        for filename in ("hooks.json", "joker-config.json"):
+            for kind in ("file", "symlink", "dangling"):
+                with self.subTest(filename=filename, kind=kind), tempfile.TemporaryDirectory() as temp:
+                    root = Path(temp)
+                    project = root / "project"
+                    hooks_dir = project / ".minimax"
+                    data_dir = hooks_dir / "esra"
+                    data_dir.mkdir(parents=True)
+                    destination = (hooks_dir if filename == "hooks.json" else data_dir) / filename
+                    target = root / "external"
+                    original = b'{"sentinel": true}\n'
+                    if kind == "file":
+                        destination.write_bytes(original)
+                        destination.chmod(0o644)
+                    else:
+                        if kind == "symlink":
+                            target.write_bytes(original)
+                        destination.symlink_to(target)
+
+                    result = subprocess.run(
+                        ["/bin/sh", str(ADAPTER / "install.sh"), "--project", str(project), "--profile", "tactical"],
+                        env={"PATH": os.environ["PATH"], "HOME": str(root)},
+                        capture_output=True, text=True, check=False,
+                    )
+
+                    if kind == "file":
+                        if filename == "hooks.json":
+                            self.assertNotEqual(0, result.returncode)
+                        else:
+                            self.assertEqual(0, result.returncode, result.stderr)
+                        self.assertEqual(original, destination.read_bytes())
+                        self.assertEqual(0o644, stat.S_IMODE(destination.stat().st_mode))
+                    else:
+                        self.assertNotEqual(0, result.returncode)
+                        self.assertEqual(target, destination.readlink())
+                        if kind == "symlink":
+                            self.assertEqual(original, target.read_bytes())
+                        else:
+                            self.assertFalse(target.exists())
+
     def test_installer_refuses_symlinks(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

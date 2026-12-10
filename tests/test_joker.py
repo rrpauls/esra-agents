@@ -78,7 +78,8 @@ class JokerTests(unittest.TestCase):
         result = self.invoke("esra_hook.py", [], payload=payload, env=env)
         self.assertEqual((0, "", ""), (result.returncode, result.stdout, result.stderr))
         record = json.loads((self.base / "events.jsonl").read_text())
-        self.assertEqual(("minimax", "session_start"), (record["host"], record["event"]))
+        self.assertEqual(("minimax", "SessionStart", "session_start"),
+                         (record["host"], record["event"], record["canonical_event"]))
         self.assertNotEqual(SESSION, record["session"])
         result = self.invoke("esra_joker.py", ["hook"], payload=payload, env=env)
         self.assertEqual((0, "", ""), (result.returncode, result.stdout, result.stderr))
@@ -287,6 +288,24 @@ class JokerTests(unittest.TestCase):
         if os.name != "nt":
             self.assertEqual(0o600, stat.S_IMODE(self.path.stat().st_mode))
             self.assertEqual(0o700, stat.S_IMODE(self.path.parent.stat().st_mode))
+
+    def test_bridge_discovers_native_controller(self):
+        for host, variable, relative in (
+            ("hermes", "HERMES_HOME", "esra/data"),
+            ("openclaw", "OPENCLAW_STATE_DIR", "esra"),
+        ):
+            with self.subTest(host=host):
+                home = self.root / host
+                controller = home / "esra-controller"
+                controller.mkdir(parents=True)
+                base = home / relative
+                payload = {"session_id": SESSION, "event": "PostToolUse", **ERROR}
+                with patch.dict(os.environ, {variable: str(home)}):
+                    for _ in range(3):
+                        joker.process_hook(host, payload, base, mode="tactical")
+                records = [json.loads(row) for row in (controller / "events.jsonl").read_text().splitlines()]
+                self.assertEqual(["tactical_stall", "tactical_escalate"], [row["event_type"] for row in records])
+                self.assertEqual({host}, {row["host"] for row in records})
 
     def test_refuses_linked_state_and_backslash_scope(self):
         self.base.mkdir()
