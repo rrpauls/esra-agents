@@ -158,10 +158,19 @@ def build_antigravity(output: Path) -> None:
             if relative in {"plugin.json", "adapters/openai/hooks.json"}:
                 continue
             add(archive, f"{archive_root}/{relative}", read_source(path), path.suffix == ".py")
+        adapter_dir = ROOT / "adapters/antigravity"
+        refuse_symlink(adapter_dir)
+        for path in sorted(adapter_dir.rglob("*")):
+            refuse_symlink(path)
+            if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc":
+                relative = path.relative_to(ROOT).as_posix()
+                executable = path.name == "install.sh" or path.suffix == ".py"
+                add(archive, f"{archive_root}/{relative}", read_source(path), executable)
         add(archive, f"{archive_root}/plugin.json", json_bytes({
-            "name": "esra-agents", "description": "Six ESRA skills and observational lifecycle hooks."
+            "name": "esra-agents",
+            "version": version(),
+            "description": "Six ESRA skills and observational lifecycle hooks.",
         }))
-        # Native schema has no version field; keep release metadata separate.
         add(archive, f"{archive_root}/distribution.json", json_bytes({"name": "esra-agents", "version": version()}))
         add(archive, f"{archive_root}/hooks.json", read_source(ROOT / "hooks.json"))
 

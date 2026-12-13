@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT))
 try:
     from .distribution_contract import (
         FORBIDDEN_HOOK_SUBSTRINGS,
+        validate_antigravity_hooks,
         validate_contract,
         validate_minimax_hooks,
         validate_openai_hooks,
@@ -22,6 +23,7 @@ try:
 except ImportError:
     from distribution_contract import (
         FORBIDDEN_HOOK_SUBSTRINGS,
+        validate_antigravity_hooks,
         validate_contract,
         validate_minimax_hooks,
         validate_openai_hooks,
@@ -89,6 +91,14 @@ def validate() -> list[str]:
         errors.append("OpenClaw manifest must identify esra-agents at the canonical version")
     if package.get("openclaw", {}).get("extensions") != ["./adapters/openclaw/src/index.ts"]:
         errors.append("package.json must expose the native OpenClaw entry")
+    for relative in ("hooks.json", "adapters/antigravity/hooks.json", "adapters/antigravity/hooks.tactical.json"):
+        errors.extend(validate_antigravity_hooks(relative, (ROOT / relative).read_text(encoding="utf-8")))
+    agy_adapter = read("adapters/antigravity/adapter.json")
+    if agy_adapter.get("host") != "antigravity" or agy_adapter.get("native_lifecycle_hook") is not True:
+        errors.append("Antigravity adapter must declare host=antigravity and native_lifecycle_hook=true")
+    agy_joker_example = read("adapters/antigravity/joker-config.example.json")
+    if agy_joker_example.get("allow_network_joker") is not False or agy_joker_example.get("max_joker_calls") != 2:
+        errors.append("Antigravity joker-config.example.json must default allow_network_joker=false and max_joker_calls=2")
     # Root-level hook and manifest files are the single canonical source for Antigravity and Claude Code.
     for path, label in (("hooks.json", "Antigravity"), ("hooks/hooks.json", "Claude Code"), (".claude-plugin/plugin.json", "Claude Code")):
         if not (ROOT / path).is_file():

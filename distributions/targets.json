@@ -98,6 +98,12 @@
       "required_files": [
         "plugin.json",
         "hooks.json",
+        "adapters/antigravity/hooks.json",
+        "adapters/antigravity/hooks.tactical.json",
+        "adapters/antigravity/joker-config.example.json",
+        "adapters/antigravity/adapter.json",
+        "adapters/antigravity/install.sh",
+        "runtime/esra_joker.py",
         "runtime/esra_runtime.py",
         "distribution.json",
         "VERSION"
@@ -471,7 +477,7 @@
       "runtime_capability": "local",
       "required_manifest": "plugin.json",
       "external_publication_requirement": "curated marketplace not published",
-      "verification_status": "official-docs; package-contract-tested; live-integration-pending",
+      "verification_status": "isolated agy plugin lifecycle and repair; live agy 1.5.30 observational and tactical hooks verified",
       "sources": [
         "https://antigravity.google/docs/plugins"
       ],

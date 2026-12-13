@@ -18,7 +18,7 @@ HOSTS = {
     "grok": (("GROK_PLUGIN_DATA",), None, (".grok", "esra")),
     "hermes": ((), "HERMES_HOME", (".hermes", "esra", "data")),
     "openclaw": ((), "OPENCLAW_STATE_DIR", (".openclaw", "esra")),
-    "antigravity": ((), None, (".gemini", "antigravity", "esra")),
+    "antigravity": (("PLUGIN_DATA",), None, (".gemini", "antigravity", "esra")),
     "minimax": (("MINIMAX_HOOKS_DATA", "PLUGIN_DATA"), None, (".minimax", "esra")),
 }
 
@@ -27,6 +27,7 @@ EVENTS = {
     "user_prompt": ("UserPromptSubmit", "PreInvocation", "before_prompt_build"),
     "pre_tool": ("PreToolUse", "pre_tool_call", "before_tool_call"),
     "post_tool": ("PostToolUse", "PostToolUseFailure", "post_tool_call", "after_tool_call"),
+    "post_invocation": ("PostInvocation", "post_llm_call"),
     "pre_stop": ("Stop", "PreStop"),
     "session_end": ("SessionEnd", "on_session_end"),
 }
@@ -74,27 +75,50 @@ def normalize_hook_event(host: str, payload: dict, event_override: str | None = 
     event = EVENT_NAMES.get(folded)
     workspaces = payload.get("workspacePaths")
     workspace = payload.get("cwd") or (workspaces[0] if isinstance(workspaces, list) and workspaces else None)
-    tool_id = payload.get("tool_use_id") or payload.get("toolUseId") or payload.get("toolCallId")
+    tool_call = payload.get("toolCall")
+    tool_call = tool_call if isinstance(tool_call, dict) else {}
+    tool_id = (
+        payload.get("tool_use_id")
+        or payload.get("toolUseId")
+        or payload.get("toolCallId")
+        or tool_call.get("id")
+    )
+    tool_result = None
+    for key in ("tool_response", "toolResult", "tool_output", "result"):
+        if key in payload:
+            tool_result = payload[key]
+            break
+    turn_id = payload.get("turn_id") or payload.get("turnId")
+    if turn_id is None:
+        if "stepIdx" in payload:
+            turn_id = payload["stepIdx"]
+        elif "invocationNum" in payload:
+            turn_id = payload["invocationNum"]
+    passthrough = {
+        key: payload[key] for key in (
+            "error_class", "error_digest", "scope", "changed_scopes", "edited", "ui_surface",
+            "progress", "evidence_digest", "check_passed", "anomaly_signal", "excerpts",
+            "stop_hook_active",
+        ) if key in payload
+    }
+    if "stop_hook_active" not in passthrough and "continuationActive" in payload:
+        passthrough["stop_hook_active"] = payload["continuationActive"] is True
     return {
         "event": event,
         "native_event": native if event else None,
         "session_id": payload.get("session_id") or payload.get("sessionId") or payload.get("conversationId"),
-        "root_task_id": payload.get("root_task_id") or payload.get("rootTaskId"),
-        "turn_id": payload.get("turn_id") or payload.get("turnId") or payload.get("stepIdx"),
+        "root_task_id": payload.get("root_task_id") or payload.get("rootTaskId") or payload.get("rootConversationId"),
+        "turn_id": turn_id,
         "event_id": payload.get("event_id") or payload.get("eventId") or (
             tool_id if event in {"pre_tool", "post_tool"} else None
         ),
         "workspace": workspace,
         "correlation_id": payload.get("correlation_id") or payload.get("correlationId"),
         "esra_generated": payload.get("esra_generated") is True,
-        "tool_name": payload.get("tool_name") or payload.get("toolName"),
-        "tool_input": payload.get("tool_input") or payload.get("toolInput"),
-        "tool_result": payload.get("tool_response", payload.get("toolResult", payload.get("tool_output"))),
+        "tool_name": payload.get("tool_name") or payload.get("toolName") or tool_call.get("name"),
+        "tool_input": payload.get("tool_input") or payload.get("toolInput") or tool_call.get("args"),
+        "tool_result": tool_result,
         "failed": folded == "posttoolusefailure" or payload.get("failed") is True,
         "error": payload.get("error"),
-        **{key: payload[key] for key in (
-            "error_class", "error_digest", "scope", "changed_scopes", "edited", "ui_surface",
-            "progress", "evidence_digest", "check_passed", "anomaly_signal", "excerpts",
-            "stop_hook_active",
-        ) if key in payload},
+        **passthrough,
     }

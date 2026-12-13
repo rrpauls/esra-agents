@@ -1,0 +1,56 @@
+{
+  "esra-lifecycle": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 \"${PLUGIN_ROOT:-${AGY_CONFIG_HOME:-$HOME/.gemini/config}}/runtime/esra_joker.py\" hook --host antigravity --mode tactical --event SessionStart",
+        "timeout": 8
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python3 \"${PLUGIN_ROOT:-${AGY_CONFIG_HOME:-$HOME/.gemini/config}}/runtime/esra_joker.py\" hook --host antigravity --mode tactical --event PreInvocation",
+        "timeout": 8
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${PLUGIN_ROOT:-${AGY_CONFIG_HOME:-$HOME/.gemini/config}}/runtime/esra_joker.py\" hook --host antigravity --mode tactical --event PreToolUse",
+            "timeout": 8
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${PLUGIN_ROOT:-${AGY_CONFIG_HOME:-$HOME/.gemini/config}}/runtime/esra_joker.py\" hook --host antigravity --mode tactical --event PostToolUse",
+            "timeout": 8
+          }
+        ]
+      }
+    ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "python3 \"${PLUGIN_ROOT:-${AGY_CONFIG_HOME:-$HOME/.gemini/config}}/runtime/esra_joker.py\" hook --host antigravity --mode tactical --event PostInvocation",
+        "timeout": 8
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 \"${PLUGIN_ROOT:-${AGY_CONFIG_HOME:-$HOME/.gemini/config}}/runtime/esra_joker.py\" hook --host antigravity --mode tactical --event Stop",
+        "timeout": 8
+      }
+    ]
+  }
+}
