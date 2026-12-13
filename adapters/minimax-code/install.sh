@@ -236,17 +236,10 @@ skills_base = Path(skills_base_raw)
 config_example = Path(config_example_raw)
 data_dir = Path(data_dir_raw) if data_dir_raw else None
 config_dest = Path(config_dest_raw) if config_dest_raw else None
-
-ESRA_MARKERS = (
-    "esra_hook.py",
-    "esra_joker.py",
-    "/esra-runtime/",
-    "ESRA observational lifecycle",
-    "ESRA tactical Joker",
-)
+legacy_config_dest = (minimax_root / "esra" / "joker-config.json") if profile == "tactical" else None
 
 
-def verify_tree_clean(root: Path, *, allow_pycache: bool = False) -> None:
+def verify_tree_clean(root: Path) -> None:
     refuse_symlink(root)
     if not root.exists():
         return
@@ -259,8 +252,6 @@ def verify_tree_clean(root: Path, *, allow_pycache: bool = False) -> None:
             entry = current / name
             if entry.is_symlink() or getattr(entry, "is_junction", lambda: False)():
                 raise ValueError(f"refusing symlinked path: {entry}")
-            if not allow_pycache and (name == "__pycache__" or name.endswith(".pyc")):
-                continue
         for name in filenames:
             entry = current / name
             info = os.lstat(entry)
@@ -294,12 +285,10 @@ def render_hooks_bytes() -> bytes:
         return raw_desired
     try:
         existing = json.loads(text)
-    except json.JSONDecodeError:
-        if any(marker in text for marker in ESRA_MARKERS):
-            return raw_desired
+    except json.JSONDecodeError as exc:
         raise ValueError(
-            f"hooks.json is invalid JSON and not an ESRA hooks file: {hooks_dest}"
-        )
+            f"hooks.json is invalid JSON; back up or repair it explicitly before --repair: {hooks_dest}"
+        ) from exc
     if not isinstance(existing, dict):
         raise ValueError(f"hooks.json must be a JSON object: {hooks_dest}")
     existing_hooks = existing.get("hooks")
@@ -334,7 +323,14 @@ def render_hooks_bytes() -> bytes:
         return raw_desired
 
     merged = dict(existing)
-    merged["enabled"] = True
+    if "enabled" not in merged:
+        merged["enabled"] = True
+    elif merged["enabled"] is False:
+        print(
+            f"warning: preserving enabled=false in mixed hooks.json ({hooks_dest}); "
+            "foreign hooks were not activated.",
+            file=sys.stderr,
+        )
     for event_name, groups in desired["hooks"].items():
         cleaned_hooks.setdefault(event_name, []).extend(groups)
     merged["hooks"] = cleaned_hooks
@@ -391,7 +387,7 @@ def install_directory(src: Path, dest: Path, *, executable_py: bool) -> None:
     if dest.exists() or dest.is_symlink():
         if not repair:
             raise ValueError(f"destination already exists: {dest}")
-        verify_tree_clean(dest, allow_pycache=True)
+        verify_tree_clean(dest)
     stage_dir = Path(tempfile.mkdtemp(prefix=f".esra-stage-{dest.name}-", dir=parent))
     os.chmod(stage_dir, 0o700)
     backup_dir = None
@@ -402,7 +398,7 @@ def install_directory(src: Path, dest: Path, *, executable_py: bool) -> None:
             os.replace(dest, backup_dir)
         os.replace(stage_dir, dest)
         if backup_dir is not None and backup_dir.exists():
-            verify_tree_clean(backup_dir, allow_pycache=True)
+            verify_tree_clean(backup_dir)
             shutil.rmtree(backup_dir)
     except BaseException:
         if backup_dir is not None and backup_dir.exists() and not dest.exists():
@@ -426,7 +422,7 @@ try:
     refuse_symlink(hooks_dest)
     refuse_symlink(runtime_dest)
     if repair:
-        verify_tree_clean(runtime_dest, allow_pycache=True)
+        verify_tree_clean(runtime_dest)
         for skill_dir in skill_dirs:
             verify_tree_clean(skills_base / skill_dir.name)
     if config_dest is not None:
@@ -434,6 +430,21 @@ try:
         if config_dest.exists():
             fd = secure_open(config_dest, os.O_RDONLY)
             os.close(fd)
+    has_valid_legacy_config = False
+    if legacy_config_dest is not None and legacy_config_dest != config_dest:
+        refuse_symlink(legacy_config_dest)
+        if legacy_config_dest.exists():
+            with os.fdopen(secure_open(legacy_config_dest, os.O_RDONLY), "rb") as stream:
+                legacy_raw = stream.read(64 * 1024 + 1)
+            if len(legacy_raw) > 64 * 1024:
+                raise ValueError(f"legacy joker-config.json exceeds size limit: {legacy_config_dest}")
+            try:
+                legacy_parsed = json.loads(legacy_raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise ValueError(f"legacy joker-config.json is invalid JSON: {legacy_config_dest}") from exc
+            if not isinstance(legacy_parsed, dict):
+                raise ValueError(f"legacy joker-config.json must be a JSON object: {legacy_config_dest}")
+            has_valid_legacy_config = True
 
     secure_dir(minimax_root)
     secure_dir(skills_base)
@@ -451,7 +462,10 @@ try:
     if profile == "tactical" and data_dir is not None and config_dest is not None:
         secure_dir(data_dir)
         if not config_dest.exists() and not config_dest.is_symlink():
-            write_exclusive(config_dest, config_example.read_bytes())
+            if has_valid_legacy_config:
+                print(f"Using existing legacy tactical config: {legacy_config_dest}")
+            else:
+                write_exclusive(config_dest, config_example.read_bytes())
 except (OSError, ValueError) as exc:
     sys.exit(f"error: {exc}")
 PY
@@ -463,7 +477,7 @@ else
 fi
 echo "$ACTION ESRA MiniMax Code ($PROFILE profile) in $MINIMAX_ROOT"
 echo "Skills location: $SKILLS_BASE"
-if [ "$PROFILE" = "tactical" ]; then
+if [ "$PROFILE" = "tactical" ] && [ -f "$CONFIG_DEST" ]; then
   echo "Tactical config: $CONFIG_DEST"
 fi
 if [ "$MODE" = "project" ]; then

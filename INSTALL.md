@@ -397,8 +397,12 @@ existing partial, stale, or broken ESRA setup, re-run the exact target command
 with `--repair` (never manually delete non-ESRA skills or user state). Under
 `--repair`, empty or ESRA-only `hooks.json` files are atomically replaced,
 valid `hooks.json` files with non-ESRA handlers keep all foreign entries via an
-ESRA-scoped merge, invalid non-ESRA JSON and symlinked paths fail closed, and
-existing `joker-config.json`, `joker/*.json`, and `events.jsonl` are preserved.
+ESRA-scoped merge (preserving `"enabled": false` if set rather than activating
+foreign hooks), any invalid non-empty JSON `hooks.json` and any symlinked
+paths fail closed without modification, and existing `joker-config.json` (both
+primary and legacy `~/.minimax/esra/joker-config.json`, without creating a
+shadowing default file when a valid legacy config exists), `joker/*.json`, and
+`events.jsonl` are preserved.
 
 `--user` installs `~/.minimax/hooks.json`, `~/.minimax/esra-runtime/`, and
 `~/.minimax/skills/esra-*`. `--project <dir>` installs `.minimax/hooks.json`,
@@ -410,13 +414,15 @@ inherited shell environment variables, `--profile tactical` writes
 `~/.minimax/v2/hook-data/user/joker-config.json` on v2 user installs, or
 `.minimax/esra/joker-config.json` / `~/.minimax/esra/joker-config.json`; `esra_joker.py`
 also falls back to `$MINIMAX_HOOKS_DIR/esra/joker-config.json` if absent in
-`$MINIMAX_HOOKS_DATA`) when absent, with `"allow_network_joker": false` by
-default.
+`$MINIMAX_HOOKS_DATA`) when both primary and legacy configs are absent, with
+`"allow_network_joker": false` by default.
 
 All hook entries set `"timeout": 8`. To revert tactical mode back to silent
-observation (`--repair --profile observational`) or remove ESRA from MiniMax
-Code, run `install.sh --user --profile observational --repair` (or remove
-`hooks.json`, `esra-runtime/`, and `esra-*` skill folders) and run
+observation, run `install.sh --user --profile observational --repair`. To
+remove ESRA from MiniMax Code, remove `esra-runtime/` and the `esra-*` skill
+folders, remove `hooks.json` **only if it contains ESRA hooks solely** (if
+`hooks.json` contains merged non-ESRA hooks, edit it to delete only the ESRA
+handler entries rather than deleting the file), and run
 `python3 runtime/esra_joker.py reset --host minimax`. Live `mcode` 0.8.8 lab
 verification covers fresh install, dirty-state `--repair`, stripped-env
 observational (`events.jsonl`) and tactical PTC/`bash` hook dispatch

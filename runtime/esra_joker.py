@@ -140,18 +140,41 @@ def _strip_volatile(value: object) -> object:
 
 def _extract_result_signals(tool: str, result: object, event: dict, state: dict) -> dict:
     """Extract failure, error digest input, PTC wrapper state, and exploration output."""
-    raw_text = result if isinstance(result, str) else ""
-    result_fields = result if isinstance(result, dict) else _parse_json_dict(raw_text)
-    content_text = _content_text(result_fields)
-    embedded = _parse_json_dict(content_text)
-    details = result_fields.get("details") if isinstance(result_fields.get("details"), dict) else {}
+    mcode_exec = state.get("host") == "minimax" and tool in {"bash", "run_code"}
+    raw_text = result if (mcode_exec and isinstance(result, str)) else ""
+    result_fields = result if isinstance(result, dict) else (_parse_json_dict(raw_text) if mcode_exec else {})
+    content_text = _content_text(result_fields) if mcode_exec else ""
+    embedded = _parse_json_dict(content_text) if mcode_exec else {}
+    details = result_fields.get("details") if (mcode_exec and isinstance(result_fields.get("details"), dict)) else {}
     execution = details.get("execution") if isinstance(details.get("execution"), dict) else {}
     proc_out = details.get("processOutput") if isinstance(details.get("processOutput"), dict) else {}
     ptc = details.get("ptc") if isinstance(details.get("ptc"), dict) else {}
     retained_facts = ptc.get("retained_facts") if isinstance(ptc.get("retained_facts"), list) else []
 
-    exit_code = next(
-        (code for code in (
+    child_calls = ptc.get("child_calls") if isinstance(ptc.get("child_calls"), list) else []
+    child_ids = [item.get("child_tool_call_id") for item in child_calls
+                 if isinstance(item, dict) and isinstance(item.get("child_tool_call_id"), str)]
+    observed_children = {
+        cid for cid in child_ids if digest(("post_tool", cid)) in state["event_digests"]
+    }
+    all_children_observed = bool(child_ids) and len(observed_children) == len(child_ids)
+
+    observed_child_fail_codes: set[int] = set()
+    unobserved_child_fail_codes: list[int] = []
+    for fact in retained_facts:
+        if isinstance(fact, dict) and fact.get("kind") == "bash_exit":
+            fact_code = _int_value(fact.get("exit_code"))
+            if fact_code is not None and fact_code != 0:
+                cid = fact.get("child_tool_call_id")
+                if isinstance(cid, str) and cid in observed_children:
+                    observed_child_fail_codes.add(fact_code)
+                else:
+                    unobserved_child_fail_codes.append(fact_code)
+
+    outer_code_candidates = (
+        (_int_value(result_fields.get("exit_code")),)
+        if not mcode_exec
+        else (
             _int_value(result_fields.get("exit_code")),
             _int_value(result_fields.get("exitCode")),
             _int_value(result_fields.get("code")),
@@ -162,35 +185,69 @@ def _extract_result_signals(tool: str, result: object, event: dict, state: dict)
             _int_value(execution.get("exit_code")),
             _int_value(proc_out.get("exitCode")),
             _int_value(proc_out.get("exit_code")),
-        ) if code is not None),
-        None,
+        )
     )
-    retained_child_failed = False
-    for fact in retained_facts:
-        if isinstance(fact, dict) and fact.get("kind") == "bash_exit":
-            fact_code = _int_value(fact.get("exit_code"))
-            if fact_code is not None and fact_code != 0:
-                retained_child_failed = True
-                if exit_code is None:
-                    exit_code = fact_code
+    outer_exit_code = next((code for code in outer_code_candidates if code is not None), None)
+    if unobserved_child_fail_codes and (outer_exit_code is None or outer_exit_code == 0):
+        exit_code: int | None = unobserved_child_fail_codes[0]
+    elif outer_exit_code is not None:
+        exit_code = outer_exit_code
+    elif observed_child_fail_codes:
+        exit_code = next(iter(observed_child_fail_codes))
+    else:
+        exit_code = None
 
     error_hash = _hash(event.get("error_digest"))
     check = event.get("check_passed")
+    explicit_error = (
+        event.get("error")
+        or result_fields.get("error")
+        or (embedded.get("error") if mcode_exec else None)
+    )
     error_text = next(
         (text for text in (
             event.get("error"),
             result_fields.get("error"),
-            embedded.get("error"),
-            result_fields.get("stderr"),
-            proc_out.get("stderr"),
-            result_fields.get("out"),
-            embedded.get("out"),
-            execution.get("message"),
+            embedded.get("error") if mcode_exec else None,
+            result_fields.get("stderr") if mcode_exec else None,
+            proc_out.get("stderr") if mcode_exec else None,
+            result_fields.get("out") if mcode_exec else None,
+            embedded.get("out") if mcode_exec else None,
+            execution.get("message") if mcode_exec else None,
         ) if isinstance(text, str) and text.strip()),
         None,
     )
-    explicit_error = event.get("error") or result_fields.get("error") or embedded.get("error")
     failed = bool(
+        event.get("failed")
+        or explicit_error
+        or error_hash is not None
+        or check is False
+        or result_fields.get("is_error") is True
+        or result_fields.get("isError") is True
+        or (mcode_exec and (details.get("is_error") is True or details.get("isError") is True
+                            or execution.get("status") == "failed" or details.get("status") == "failed"))
+        or result_fields.get("success") is False
+        or (exit_code is not None and exit_code != 0)
+    )
+    if failed and not error_text and mcode_exec:
+        fallback_text = proc_out.get("stdout") or content_text or raw_text
+        if isinstance(fallback_text, str) and fallback_text.strip():
+            error_text = fallback_text
+
+    # Only suppress a run_code wrapper when every child call was already observed
+    # and the wrapper introduces no independent failure or unobserved child exit.
+    wrapper_code = next(
+        (code for code in (
+            _int_value(result_fields.get("code")),
+            _int_value(result_fields.get("exit_code")),
+            _int_value(result_fields.get("exitCode")),
+            _int_value(embedded.get("code")),
+            _int_value(embedded.get("exit_code")),
+            _int_value(embedded.get("exitCode")),
+        ) if code is not None),
+        None,
+    ) if mcode_exec else None
+    independent_wrapper_failure = bool(
         event.get("failed")
         or explicit_error
         or error_hash is not None
@@ -202,31 +259,24 @@ def _extract_result_signals(tool: str, result: object, event: dict, state: dict)
         or execution.get("status") == "failed"
         or details.get("status") == "failed"
         or result_fields.get("success") is False
-        or (exit_code is not None and exit_code != 0)
-    )
-    if failed and not error_text:
-        fallback_text = proc_out.get("stdout") or content_text or raw_text
-        if isinstance(fallback_text, str) and fallback_text.strip():
-            error_text = fallback_text
-
-    # Detect PTC run_code wrapper echoing child tool calls that already fired PostToolUse.
-    child_calls = ptc.get("child_calls") if isinstance(ptc.get("child_calls"), list) else []
-    child_ids = [item.get("child_tool_call_id") for item in child_calls
-                 if isinstance(item, dict) and isinstance(item.get("child_tool_call_id"), str)]
-    child_observed = bool(child_ids) and any(
-        digest(("post_tool", cid)) in state["event_digests"] for cid in child_ids
+        or bool(unobserved_child_fail_codes)
+        or (wrapper_code is not None and wrapper_code != 0 and wrapper_code not in observed_child_fail_codes)
     )
     ptc_echo_only = (
         event["event"] == "post_tool"
+        and mcode_exec
         and tool == "run_code"
-        and child_observed
-        and (not failed or retained_child_failed)
+        and all_children_observed
+        and not unobserved_child_fail_codes
+        and not independent_wrapper_failure
     )
 
     explore_payload: object = None
     if tool in READ_TOOLS and not failed and result:
         explore_payload = result
-    elif tool in EXPLORE_TOOLS and not failed and result and not child_observed:
+    elif tool in {"ls", "find", "list_dir"} and not failed and result:
+        explore_payload = result
+    elif mcode_exec and not failed and result and not all_children_observed:
         # Hash deterministic output only so timestamps/task IDs do not mask no-delta loops.
         candidate = (embedded or result_fields.get("out") or proc_out.get("stdout")
                      or content_text or _strip_volatile(result))
@@ -246,7 +296,6 @@ def _extract_result_signals(tool: str, result: object, event: dict, state: dict)
         "error_text": error_text,
         "error_hash": error_hash,
         "ptc_echo_only": ptc_echo_only,
-        "child_observed": child_observed,
         "explore_payload": explore_payload,
     }
 

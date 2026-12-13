@@ -459,6 +459,90 @@ class JokerTests(unittest.TestCase):
             self.assertEqual("pre_done_audit", audit["kind"])
             self.assertEqual("PASS", audit["verdict"])
 
+    def test_ptc_partial_child_delivery_outer_zero_masking_and_independent_failure(self):
+        # 1. Partial child delivery: child #1 observed, child #2 unobserved (failed) -> must NOT drop wrapper
+        self.hook(tool_name="bash", event_id="child-obs-1", tool_response={"content": [{"type": "text", "text": "ok"}], "details": {"execution": {"exitCode": 0}}})
+        self.hook(
+            tool_name="run_code",
+            event_id="parent-partial",
+            tool_response={
+                "content": [{"type": "text", "text": json.dumps({"out": "caught child 2 error", "code": 0})}],
+                "details": {
+                    "ptc": {
+                        "version": 1,
+                        "child_calls": [
+                            {"child_tool_call_id": "child-obs-1"},
+                            {"child_tool_call_id": "child-unobs-2"},
+                        ],
+                        "retained_facts": [
+                            {"kind": "bash_exit", "child_tool_call_id": "child-unobs-2", "exit_code": 2}
+                        ],
+                    }
+                },
+            },
+        )
+        state = self.state()
+        self.assertEqual(1, state["consecutive_failures"])
+        self.assertIsNotNone(state["last_failure"])
+        self.assertEqual(1, len(state["recent_error_digests"]))
+
+        # 2. Observed child failed with exit_code=1, AND outer run_code fails independently -> NOT suppressed
+        self.path.unlink()
+        self.hook(
+            tool_name="bash",
+            event_id="child-fail-obs",
+            tool_response={
+                "content": [{"type": "text", "text": "child fail"}],
+                "details": {"is_error": True, "execution": {"status": "failed", "exitCode": 1}},
+            },
+        )
+        first_fail = self.state()["last_failure"]
+        self.hook(
+            tool_name="run_code",
+            event_id="parent-indep-fail",
+            tool_response={
+                "content": [{"type": "text", "text": json.dumps({"out": "post-process error", "code": 7, "error": "TypeError"})}],
+                "details": {
+                    "ptc": {
+                        "version": 1,
+                        "child_calls": [{"child_tool_call_id": "child-fail-obs"}],
+                        "retained_facts": [{"kind": "bash_exit", "child_tool_call_id": "child-fail-obs", "exit_code": 1}],
+                    }
+                },
+            },
+        )
+        after = self.state()
+        self.assertNotEqual(first_fail, after["last_failure"])
+        self.assertEqual(2, len(after["recent_error_digests"]))
+
+    def test_cross_host_read_json_content_is_not_treated_as_failure(self):
+        for host in ("minimax", "openai", "hermes"):
+            for payload in (
+                '{"code": 404, "error": "example"}',
+                {"content": [{"type": "text", "text": '{"code": 404, "error": "example"}'}]},
+            ):
+                with self.subTest(host=host, payload=type(payload).__name__):
+                    base = self.root / f"host-{host}-{type(payload).__name__}"
+                    decision = joker.process_hook(
+                        host,
+                        {
+                            "session_id": SESSION,
+                            "event": "post_tool",
+                            "tool_name": "Read",
+                            "scope": "docs/sample.json",
+                            "tool_response": payload,
+                        },
+                        base,
+                        mode="tactical",
+                    )
+                    self.assertEqual({}, decision)
+                    state_path = base / "joker" / (digest((host, SESSION)) + ".json")
+                    state = json.loads(state_path.read_text())
+                    self.assertEqual(0, state["consecutive_failures"])
+                    self.assertIsNone(state["last_failure"])
+                    self.assertEqual(0, state["steps_without_delta"])
+                    self.assertEqual(1, len(state["investigation_digests"]))
+
 
 if __name__ == "__main__":
     unittest.main()

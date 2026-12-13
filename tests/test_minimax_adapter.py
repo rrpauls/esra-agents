@@ -624,6 +624,87 @@ class MiniMaxAdapterTests(unittest.TestCase):
             self.assertTrue(len(final["recent_error_digests"]) >= 1)
             self.assertNotIn("AssertionError", state_file.read_text())
 
+    def test_repair_preserves_legacy_config_without_shadowing_and_protects_mixed_hooks(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            home = root / "home"
+            home.mkdir()
+            user_minimax = home / ".minimax"
+            v2_dir = user_minimax / "v2"
+            v2_data = v2_dir / "hook-data" / "user"
+            esra_dir = user_minimax / "esra"
+            v2_data.mkdir(parents=True)
+            esra_dir.mkdir(parents=True)
+
+            # 1. Legacy customized joker-config.json only (no v2 primary) -> --repair must NOT shadow it
+            legacy_cfg = {"mode": "tactical", "allow_network_joker": False, "changed_scope_threshold": 2}
+            (esra_dir / "joker-config.json").write_text(json.dumps(legacy_cfg))
+            env = {"PATH": os.environ["PATH"], "HOME": str(home)}
+            repaired = subprocess.run(
+                ["/bin/sh", str(ADAPTER / "install.sh"), "--user", "--profile", "tactical", "--repair"],
+                env=env, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(0, repaired.returncode, repaired.stderr)
+            self.assertFalse((v2_data / "joker-config.json").exists())
+            self.assertEqual(legacy_cfg, json.loads((esra_dir / "joker-config.json").read_text()))
+
+            # Invoke installed Stop hook via stripped mcode env -> effective threshold=2 triggers pre_done_audit
+            installed_hooks = json.loads((user_minimax / "hooks.json").read_text())
+            post_cmd = installed_hooks["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
+            stop_cmd = installed_hooks["hooks"]["Stop"][0]["hooks"][0]["command"]
+            project = root / "proj"
+            project.mkdir()
+            mcode_env = _stripped_mcode_env(home, user_minimax, v2_data, project)
+            for fname in ("a.py", "b.py"):
+                _run_hook(
+                    post_cmd,
+                    {"hook_event_name": "PostToolUse", "session_id": "legacy-cfg-sess",
+                     "cwd": str(project), "tool_name": "edit", "tool_input": {"file_path": fname}},
+                    mcode_env, project,
+                )
+            _run_hook(
+                post_cmd,
+                {"hook_event_name": "PostToolUse", "session_id": "legacy-cfg-sess",
+                 "cwd": str(project), "check_passed": False, "error_class": "check"},
+                mcode_env, project,
+            )
+            stop_res = _run_hook(
+                stop_cmd,
+                {"hook_event_name": "Stop", "session_id": "legacy-cfg-sess", "cwd": str(project)},
+                mcode_env, project,
+            )
+            self.assertEqual(0, stop_res.returncode, stop_res.stderr)
+            self.assertIn("R1 Local", json.loads(stop_res.stdout)["systemMessage"])
+
+            # 2. Valid mixed hooks.json with enabled=false -> --repair preserves enabled=false (does not activate foreign hooks)
+            mixed_disabled = {
+                "enabled": False,
+                "hooks": {
+                    "PreToolUse": [{"matcher": "bash", "hooks": [{"type": "command", "name": "Foreign disabled", "command": "echo foreign", "timeout": 5}]}],
+                    "Stop": [{"hooks": [{"type": "command", "name": "ESRA stale", "command": "python3 /old/esra_hook.py --host minimax", "timeout": 8}]}],
+                },
+            }
+            (user_minimax / "hooks.json").write_text(json.dumps(mixed_disabled))
+            merged = subprocess.run(
+                ["/bin/sh", str(ADAPTER / "install.sh"), "--user", "--profile", "observational", "--repair"],
+                env=env, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(0, merged.returncode, merged.stderr)
+            merged_json = json.loads((user_minimax / "hooks.json").read_text())
+            self.assertFalse(merged_json["enabled"])
+            self.assertEqual("Foreign disabled", merged_json["hooks"]["PreToolUse"][0]["hooks"][0]["name"])
+            self.assertIn("enabled=false", merged.stderr)
+
+            # 3. Malformed mixed JSON containing ESRA marker -> --repair MUST fail closed without replacing
+            malformed_mixed = '{"enabled": true, "hooks": {"PreToolUse": [{"hooks": [{"command": "Foreign"}]}], "Stop": [{"command": "esra_hook.py"'
+            (user_minimax / "hooks.json").write_text(malformed_mixed)
+            failed = subprocess.run(
+                ["/bin/sh", str(ADAPTER / "install.sh"), "--user", "--repair"],
+                env=env, capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(0, failed.returncode)
+            self.assertEqual(malformed_mixed, (user_minimax / "hooks.json").read_text())
+
 
 if __name__ == "__main__":
     unittest.main()
