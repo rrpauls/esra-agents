@@ -1,14 +1,46 @@
 {
   "description": "Privacy-preserving ESRA lifecycle counters. No prompt or transcript content is stored.",
   "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${PLUGIN_ROOT:-${CODEX_HOME:-$HOME/.codex}}/runtime/esra_hook.py\" --host openai",
+            "timeout": 8
+          }
+        ]
+      }
+    ],
     "UserPromptSubmit": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$PLUGIN_ROOT/runtime/esra_hook.py\" --host openai",
-            "async": true,
-            "timeout": 3
+            "command": "python3 \"${PLUGIN_ROOT:-${CODEX_HOME:-$HOME/.codex}}/runtime/esra_hook.py\" --host openai",
+            "timeout": 8
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${PLUGIN_ROOT:-${CODEX_HOME:-$HOME/.codex}}/runtime/esra_hook.py\" --host openai",
+            "timeout": 8
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${PLUGIN_ROOT:-${CODEX_HOME:-$HOME/.codex}}/runtime/esra_hook.py\" --host openai",
+            "timeout": 8
           }
         ]
       }
@@ -18,9 +50,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$PLUGIN_ROOT/runtime/esra_hook.py\" --host openai",
-            "async": true,
-            "timeout": 3
+            "command": "python3 \"${PLUGIN_ROOT:-${CODEX_HOME:-$HOME/.codex}}/runtime/esra_hook.py\" --host openai",
+            "timeout": 8
           }
         ]
       }
@@ -30,7 +61,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$PLUGIN_ROOT/runtime/esra_hook.py\" --host openai",
+            "command": "python3 \"${PLUGIN_ROOT:-${CODEX_HOME:-$HOME/.codex}}/runtime/esra_hook.py\" --host openai",
             "timeout": 3
           }
         ]

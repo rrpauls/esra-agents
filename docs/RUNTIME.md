@@ -95,9 +95,10 @@ python3 runtime/esra_joker.py reset --host minimax --session task-1
 Optional local configuration lives in `<data-dir>/joker-config.json` (for
 example `$MINIMAX_HOOKS_DATA/joker-config.json`, such as
 `~/.minimax/v2/hook-data/user/joker-config.json`, with fallback to
-`$MINIMAX_HOOKS_DIR/esra/joker-config.json` / `~/.minimax/esra/joker-config.json`)
-so hosts with stripped hook environments (`mcode`) do not depend on inherited
-shell variables:
+`$MINIMAX_HOOKS_DIR/esra/joker-config.json` / `~/.minimax/esra/joker-config.json`,
+or `$CODEX_HOME/esra/joker-config.json` / `~/.codex/esra/joker-config.json` for
+Codex CLI `openai`) so hosts with stripped hook environments (`mcode`, `codex`)
+do not depend on inherited shell variables:
 
 - `mode`: `"tactical"`
 - `auto_enable_models`: model allowlist (`["minimax-m3", "minimax-m3.1-flash", "gpt-6-luna"]`)

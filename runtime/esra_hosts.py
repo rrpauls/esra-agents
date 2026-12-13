@@ -13,7 +13,7 @@ except ImportError:
 
 # Direct data variables, optional host-home variable, default home-relative path.
 HOSTS = {
-    "openai": (("PLUGIN_DATA",), None, (".codex", "esra")),
+    "openai": (("PLUGIN_DATA",), "CODEX_HOME", (".codex", "esra")),
     "claude": (("CLAUDE_PLUGIN_DATA",), None, (".claude", "esra")),
     "grok": (("GROK_PLUGIN_DATA",), None, (".grok", "esra")),
     "hermes": ((), "HERMES_HOME", (".hermes", "esra", "data")),
@@ -95,5 +95,6 @@ def normalize_hook_event(host: str, payload: dict, event_override: str | None = 
         **{key: payload[key] for key in (
             "error_class", "error_digest", "scope", "changed_scopes", "edited", "ui_surface",
             "progress", "evidence_digest", "check_passed", "anomaly_signal", "excerpts",
+            "stop_hook_active",
         ) if key in payload},
     }

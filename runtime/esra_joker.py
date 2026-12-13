@@ -6,6 +6,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import shlex
 import sys
 from pathlib import Path, PurePosixPath
 
@@ -138,11 +140,64 @@ def _strip_volatile(value: object) -> object:
     return value
 
 
+CODEX_READ_COMMANDS = frozenset({"cat", "head", "tail", "ls", "find", "rg", "grep", "pwd", "wc", "which"})
+CODEX_PATCH_PATH_RE = re.compile(r"^\*\*\*\s+(?:Add File|Update File|Delete File|Move to):\s+(.+?)\s*$", re.M)
+CODEX_EXIT_RE = re.compile(r"(?m)^Exit code:\s*(\d+)\b")
+CODEX_BASH_FAIL_RE = re.compile(
+    r"(?:^Exit code:\s*[1-9]\d*\b|Command exited with code [1-9]\d*\b|"
+    r"Traceback \(most recent call last\):|\nFAILED \(|\nFAIL:\s|"
+    r"^(?:FAIL:\s|AssertionError:|SyntaxError:|ImportError:|ModuleNotFoundError:|"
+    r"npm ERR!|error\[E\d+\]:|--- FAIL:\s))",
+    re.M,
+)
+
+
+def _is_read_only_shell(command: object) -> bool:
+    if not isinstance(command, str) or not command.strip():
+        return False
+    segments = re.split(r"\s*(?:&&|\|\||;|\|)\s*", command.strip())
+    saw_segment = False
+    for segment in segments:
+        if not segment:
+            continue
+        saw_segment = True
+        try:
+            tokens = shlex.split(segment)
+        except ValueError:
+            tokens = segment.split()
+        if not tokens:
+            continue
+        cmd = Path(tokens[0]).name
+        if cmd in CODEX_READ_COMMANDS:
+            continue
+        if cmd == "git" and len(tokens) > 1 and tokens[1] in {"status", "diff", "log", "show"}:
+            continue
+        if cmd == "sed" and "-n" in tokens[1:]:
+            continue
+        return False
+    return saw_segment
+
+
+def _apply_patch_scopes(inputs: dict, workspace: object) -> list[tuple[str, bool]]:
+    command = inputs.get("command")
+    if not isinstance(command, str) or "*** Begin Patch" not in command:
+        return []
+    scopes: list[tuple[str, bool]] = []
+    for raw_path in CODEX_PATCH_PATH_RE.findall(command)[:MAX_SCOPES]:
+        parsed = _scope(raw_path.strip(), workspace)
+        if parsed and parsed not in scopes:
+            scopes.append(parsed)
+    return scopes
+
+
 def _extract_result_signals(tool: str, result: object, event: dict, state: dict) -> dict:
     """Extract failure, error digest input, PTC wrapper state, and exploration output."""
-    is_mcode_exec = state.get("host") == "minimax" and tool in {"bash", "run_code"}
-    is_run_code = state.get("host") == "minimax" and tool == "run_code"
-    raw_text = result if (is_mcode_exec and isinstance(result, str)) else ""
+    host = state.get("host")
+    is_mcode_exec = host == "minimax" and tool in {"bash", "run_code"}
+    is_run_code = host == "minimax" and tool == "run_code"
+    is_codex_bash = host == "openai" and tool == "bash"
+    is_codex_patch = host == "openai" and tool == "apply_patch"
+    raw_text = result if ((is_mcode_exec or is_codex_bash or is_codex_patch) and isinstance(result, str)) else ""
     result_fields = result if isinstance(result, dict) else (_parse_json_dict(raw_text) if is_run_code else {})
     content_text = _content_text(result_fields) if is_mcode_exec else ""
     # Only run_code wraps a JSON {out, code} return envelope; bash stdout is arbitrary command output.
@@ -173,6 +228,17 @@ def _extract_result_signals(tool: str, result: object, event: dict, state: dict)
                 else:
                     unobserved_child_fail_codes.append(fact_code)
 
+    codex_patch_code: int | None = None
+    if is_codex_patch and raw_text:
+        if m := CODEX_EXIT_RE.search(raw_text):
+            codex_patch_code = int(m.group(1))
+
+    codex_bash_failed = False
+    if is_codex_bash and raw_text:
+        inputs = event.get("tool_input") if isinstance(event.get("tool_input"), dict) else {}
+        if not _is_read_only_shell(inputs.get("command")) and CODEX_BASH_FAIL_RE.search(raw_text):
+            codex_bash_failed = True
+
     if is_run_code:
         outer_code_candidates = (
             _int_value(result_fields.get("exit_code")),
@@ -196,7 +262,7 @@ def _extract_result_signals(tool: str, result: object, event: dict, state: dict)
             _int_value(proc_out.get("exit_code")),
         )
     else:
-        outer_code_candidates = (_int_value(result_fields.get("exit_code")),)
+        outer_code_candidates = (_int_value(result_fields.get("exit_code")), codex_patch_code)
     outer_exit_code = next((code for code in outer_code_candidates if code is not None), None)
     if unobserved_child_fail_codes and (outer_exit_code is None or outer_exit_code == 0):
         exit_code: int | None = unobserved_child_fail_codes[0]
@@ -237,12 +303,16 @@ def _extract_result_signals(tool: str, result: object, event: dict, state: dict)
         or (is_mcode_exec and (details.get("is_error") is True or details.get("isError") is True
                                or execution.get("status") == "failed" or details.get("status") == "failed"))
         or result_fields.get("success") is False
+        or codex_bash_failed
         or (exit_code is not None and exit_code != 0)
     )
-    if failed and not error_text and is_mcode_exec:
-        fallback_text = proc_out.get("stdout") or content_text or raw_text
-        if isinstance(fallback_text, str) and fallback_text.strip():
-            error_text = fallback_text
+    if failed and not error_text:
+        if is_mcode_exec:
+            fallback_text = proc_out.get("stdout") or content_text or raw_text
+            if isinstance(fallback_text, str) and fallback_text.strip():
+                error_text = fallback_text
+        elif (is_codex_bash or is_codex_patch) and raw_text.strip():
+            error_text = re.sub(r"\bin \d+(?:\.\d+)?m?s\b", "in <time>", raw_text)
 
     # Only suppress a run_code wrapper when every child call was already observed
     # and the wrapper introduces no independent failure or unobserved child exit.
@@ -274,6 +344,12 @@ def _extract_result_signals(tool: str, result: object, event: dict, state: dict)
         explore_payload = result
     elif tool in {"ls", "find", "list_dir"} and not failed and result:
         explore_payload = result
+    elif is_codex_bash and not failed and isinstance(result, (str, dict)):
+        if isinstance(result, str):
+            if result.strip():
+                explore_payload = result
+        elif result:
+            explore_payload = result
     elif is_mcode_exec and not failed and result and not all_children_observed:
         # Hash deterministic output only so timestamps/task IDs do not mask no-delta loops.
         candidate = (embedded or (result_fields.get("out") if is_run_code else None)
@@ -305,7 +381,8 @@ def _observe(state: dict, event: dict) -> dict:
     inputs = event.get("tool_input")
     inputs = inputs if isinstance(inputs, dict) else {}
     target = event.get("scope") or inputs.get("file_path") or inputs.get("path") or inputs.get("filePath")
-    scope = _scope(target, event.get("workspace"))
+    patch_scopes = _apply_patch_scopes(inputs, event.get("workspace")) if tool == "apply_patch" else []
+    scope = _scope(target, event.get("workspace")) or (patch_scopes[0] if patch_scopes else None)
     scope_hash = scope[0] if scope else None
     edit = event.get("edited") is True or tool in EDIT_TOOLS
     result = event.get("tool_result")
@@ -372,6 +449,9 @@ def _observe(state: dict, event: dict) -> dict:
             state["edits_during_failure"] = min(3, state["edits_during_failure"] + 1)
         if not failed and result_fields.get("changed") is not False and event.get("progress") is not False:
             changed.append(scope)
+            for extra in patch_scopes[1:]:
+                if extra not in changed:
+                    changed.append(extra)
     for hashed, is_ui in filter(None, changed):
         if hashed not in state["changed_scope_digests"]:
             _ring(state["changed_scope_digests"], hashed, MAX_SCOPES)
@@ -608,11 +688,13 @@ def process_hook(host: str, payload: dict, base: Path, *, mode: str = "observati
         store.save(key, state)
         if decision and decision["kind"] != "lock_nudge":
             _bridge(base, controller_state_dir, host, state, decision, observation)
+    if decision and name == "pre_stop" and event.get("stop_hook_active") is True:
+        decision["stop_hook_active"] = True
     return decision
 
 
 def format_host_output(host: str, event: str | None, decision: dict) -> dict:
-    if host != "minimax" or not decision or decision.get("mode") == "observational":
+    if host not in {"minimax", "openai"} or not decision or decision.get("mode") == "observational":
         return {}
     if event == "session_start" and decision.get("kind") == "prime":
         message = "Joker may challenge a proven stall or risky completion. The worker keeps execution ownership."
@@ -624,10 +706,25 @@ def format_host_output(host: str, event: str | None, decision: dict) -> dict:
         question = f"Joker budget exhausted. {question}"
     if event == "pre_tool" and decision.get("kind") == "lock_nudge":
         zone = decision["locked_zone"][:19]
-        return {"systemMessage": f"Joker exclusion {zone} is active. {question}"}
+        msg = f"Joker exclusion {zone} is active. {question}"
+        if host == "openai":
+            return {
+                "hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": msg},
+                "systemMessage": msg,
+            }
+        return {"systemMessage": msg}
     if event == "post_tool":
         return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": question}}
-    if event == "pre_stop" or event == "pre_tool":
+    if event == "pre_tool":
+        if host == "openai":
+            return {
+                "hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": question},
+                "systemMessage": question,
+            }
+        return {"systemMessage": question}
+    if event == "pre_stop":
+        if host == "openai" and not decision.get("stop_hook_active"):
+            return {"decision": "block", "reason": question, "systemMessage": question}
         return {"systemMessage": question}
     return {}
 

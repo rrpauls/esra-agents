@@ -598,6 +598,43 @@ class JokerTests(unittest.TestCase):
         self.assertEqual(0, bash_state["steps_without_delta"])
         self.assertEqual(1, len(bash_state["investigation_digests"]))
 
+    def test_openai_codex_format_output_apply_patch_and_codex_home_precedence(self):
+        codex_home = self.root / "codex-home"
+        with patch.dict(os.environ, {"CODEX_HOME": str(codex_home)}, clear=True):
+            self.assertEqual(codex_home / "esra", resolve_data_dir("openai"))
+        base = codex_home / "esra"
+        prime = joker.process_hook("openai", {"session_id": SESSION, "hook_event_name": "SessionStart"}, base, mode="tactical")
+        self.assertEqual(
+            {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "Joker may challenge a proven stall or risky completion. The worker keeps execution ownership."}},
+            joker.format_host_output("openai", "session_start", prime),
+        )
+        # Multi-file apply_patch extracts both scopes (and triggers UI pre-done audit on Stop)
+        patch_cmd = "*** Begin Patch\n*** Update File: src/app.py\n@@\n+x\n*** Update File: src/ui.css\n@@\n+y\n*** End Patch"
+        joker.process_hook(
+            "openai",
+            {"session_id": SESSION, "hook_event_name": "PostToolUse", "tool_name": "apply_patch",
+             "tool_input": {"command": patch_cmd}, "tool_response": "Exit code: 0\n"},
+            base, mode="tactical",
+        )
+        state = json.loads((base / "joker" / (digest(("openai", SESSION)) + ".json")).read_text())
+        self.assertEqual(2, len(state["changed_scope_digests"]))
+        self.assertTrue(state["ui_touched"])
+        joker.process_hook(
+            "openai",
+            {"session_id": SESSION, "hook_event_name": "PostToolUse", "check_passed": False, "error_class": "check"},
+            base, mode="tactical",
+        )
+        # stop_hook_active=False emits decision=block; stop_hook_active=True never blocks
+        block_dec = joker.process_hook(
+            "openai", {"session_id": SESSION, "hook_event_name": "Stop", "stop_hook_active": False},
+            base, mode="tactical",
+        )
+        block_out = joker.format_host_output("openai", "pre_stop", block_dec)
+        self.assertEqual("block", block_out["decision"])
+        self.assertIn("reason", block_out)
+        self.assertEqual({"systemMessage": block_out["systemMessage"]},
+                         joker.format_host_output("openai", "pre_stop", {**block_dec, "stop_hook_active": True}))
+
 
 if __name__ == "__main__":
     unittest.main()

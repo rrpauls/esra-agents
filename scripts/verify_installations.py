@@ -183,7 +183,9 @@ def commands(host: str, cli: str, plugin: Path, *, install: bool, source: str | 
                 [cli, "plugin", "add", identity],
                 [cli, "plugin", "list", "--json"],
                 *([[cli, "plugin", "marketplace", "upgrade", name]] if source else []),
-                [cli, "plugin", "remove", identity]]
+                [cli, "plugin", "remove", identity],
+                ["/bin/sh", str(plugin / "adapters/openai/install.sh"), "--user"],
+                ["/bin/sh", str(plugin / "adapters/openai/install.sh"), "--user", "--profile", "tactical", "--repair"]]
     if host == "claude":
         steps = [[cli, "plugin", "validate", "--strict", str(plugin / ".claude-plugin/plugin.json")],
                  [cli, "plugin", "validate", "--strict", str(plugin / ".claude-plugin/marketplace.json")]]

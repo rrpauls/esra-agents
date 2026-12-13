@@ -1,0 +1,7 @@
+{
+  "mode": "tactical",
+  "allow_network_joker": false,
+  "sidecar_timeout_sec": 7,
+  "max_joker_calls": 2,
+  "changed_scope_threshold": 4
+}

@@ -19,9 +19,9 @@ except ImportError:
     from build_distributions import ROOT, build
 
 try:
-    from .distribution_contract import contract, validate_minimax_hooks, version
+    from .distribution_contract import contract, validate_minimax_hooks, validate_openai_hooks, version
 except ImportError:
-    from distribution_contract import contract, validate_minimax_hooks, version
+    from distribution_contract import contract, validate_minimax_hooks, validate_openai_hooks, version
 
 EXPECTED = {
     name: {f"{value['root']}/{p}" if value["root"] else p for p in value["required_files"]}
@@ -153,6 +153,15 @@ def validate_package(name: str, archive: ZipFile) -> list[str]:
             errors.append("Claude archive marketplace version drift")
         if "${CLAUDE_PLUGIN_ROOT}/runtime/esra_hook.py" not in read("hooks/hooks.json").decode():
             errors.append("Claude archive hooks do not resolve from the plugin root")
+    if name in {"esra-agents-openai.zip", "esra-agents-openai-plugin.zip"}:
+        for hook_file in ("adapters/openai/hooks.json", "adapters/openai/hooks.tactical.json"):
+            errors.extend(validate_openai_hooks(f"{name}:{hook_file}", read(hook_file).decode()))
+        for meta_file in ("adapters/openai/adapter.json", "adapters/openai/joker-config.example.json"):
+            if not isinstance(json.loads(read(meta_file)), dict):
+                errors.append(f"{name}: {meta_file} must be a JSON object")
+        installer = archive.getinfo(f"{root}/adapters/openai/install.sh")
+        if not ((installer.external_attr >> 16) & 0o111):
+            errors.append(f"{name}: adapters/openai/install.sh must be executable")
     if name == "esra-agents-minimax-code.zip":
         for hook_file in ("adapters/minimax-code/hooks.json", "adapters/minimax-code/hooks.tactical.json"):
             errors.extend(validate_minimax_hooks(f"{name}:{hook_file}", read(hook_file).decode()))
