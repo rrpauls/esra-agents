@@ -270,15 +270,73 @@ def verify_tree_clean(root: Path) -> None:
                 raise ValueError(f"refusing non-regular or hardlinked file: {entry}")
 
 
+ALL_EVENTS = FLAT_EVENTS | GROUPED_EVENTS
+KNOWN_TEMPLATE_ROOT = "${PLUGIN_ROOT:-${AGY_CONFIG_HOME:-$HOME/.gemini/config}}"
+ALLOWED_CMD_SUFFIXES = {"", "> /dev/null; echo '{}'", ">/dev/null; echo '{}'", "; echo '{}'"}
+
+
 def is_owned_esra_handler(handler: object) -> bool:
     if not isinstance(handler, dict):
         return False
     cmd = handler.get("command")
     if not isinstance(cmd, str):
         return False
-    return ("esra_hook.py" in cmd or "esra_joker.py" in cmd) and (
-        "--host antigravity" in cmd or "/esra-runtime/" in cmd or "/runtime/" in cmd
-    )
+    stripped = cmd.strip()
+    lead = stripped
+    suffix = ""
+    for candidate_suffix in ("> /dev/null; echo '{}'", ">/dev/null; echo '{}'", "; echo '{}'"):
+        if stripped.endswith(candidate_suffix):
+            lead = stripped[: -len(candidate_suffix)].strip()
+            suffix = candidate_suffix
+            break
+    if suffix not in ALLOWED_CMD_SUFFIXES:
+        return False
+    try:
+        tokens = shlex.split(lead)
+    except ValueError:
+        return False
+    if len(tokens) < 4 or Path(tokens[0]).name != "python3":
+        return False
+    script = tokens[1]
+    script_name = Path(script).name
+    if script_name not in {"esra_hook.py", "esra_joker.py"}:
+        return False
+    if not (
+        script == str(runtime_dest / script_name)
+        or script.endswith(f"/esra-runtime/{script_name}")
+        or script in {f"./runtime/{script_name}", f"{KNOWN_TEMPLATE_ROOT}/runtime/{script_name}"}
+    ):
+        return False
+    idx = 2
+    if script_name == "esra_joker.py":
+        if idx >= len(tokens) or tokens[idx] != "hook":
+            return False
+        idx += 1
+    saw_host = False
+    saw_mode = script_name == "esra_hook.py"
+    while idx < len(tokens):
+        flag = tokens[idx]
+        if idx + 1 >= len(tokens):
+            return False
+        val = tokens[idx + 1]
+        if flag == "--host":
+            if val != "antigravity":
+                return False
+            saw_host = True
+        elif flag == "--mode" and script_name == "esra_joker.py":
+            if val not in {"observational", "tactical"}:
+                return False
+            saw_mode = True
+        elif flag == "--event":
+            if val not in ALL_EVENTS:
+                return False
+        elif flag == "--data-dir":
+            if not val:
+                return False
+        else:
+            return False
+        idx += 2
+    return saw_host and saw_mode
 
 
 def render_desired_obj() -> dict:

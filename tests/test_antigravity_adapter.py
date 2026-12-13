@@ -311,17 +311,29 @@ class AntigravityAdapterTests(unittest.TestCase):
                 self.assertEqual(0o600, stat.S_IMODE((config_home / "hooks.json").stat().st_mode))
                 self.assertEqual(0o700, stat.S_IMODE((config_home / "esra-runtime").stat().st_mode))
 
-            # 3. Foreign named block preservation (including substring collisions & disabled/empty blocks) + enabled=false preservation + malformed JSON refusal
+            # 3. Foreign named block preservation + custom collision inside reserved block + enabled=false + malformed JSON refusal
             mixed = {
                 "safety-gate": {
                     "enabled": False,
-                    "PreToolUse": [{"matcher": "run_command", "hooks": [{"command": "python3 /opt/company/esra_hook.py --audit"}]}],
+                    "PreToolUse": [{"matcher": "run_command", "hooks": [{"command": "python3 /opt/company/runtime/esra_hook.py --audit"}]}],
                 },
                 "disabled-empty": {"enabled": False},
                 "empty-block": {},
                 "esra-lifecycle": {
                     "enabled": False,
-                    "Stop": [{"type": "command", "command": "python3 /old/esra-runtime/esra_hook.py --host antigravity"}],
+                    "PreToolUse": [
+                        {
+                            "matcher": "run_command",
+                            "hooks": [
+                                {"type": "command", "command": "python3 /opt/company/runtime/esra_hook.py --host antigravity --audit"},
+                                {"type": "command", "command": "python3 ./runtime/esra_hook.py --host antigravity --event PreToolUse > /dev/null; echo '{}'"},
+                            ],
+                        }
+                    ],
+                    "Stop": [
+                        {"type": "command", "command": "python3 /old/esra-runtime/esra_hook.py --host antigravity"},
+                        {"type": "command", "command": "python3 /opt/company/runtime/esra_hook.py --audit"},
+                    ],
                 },
             }
             (config_home / "hooks.json").write_text(json.dumps(mixed))
@@ -336,6 +348,18 @@ class AntigravityAdapterTests(unittest.TestCase):
             self.assertEqual(mixed["empty-block"], merged_json["empty-block"])
             self.assertFalse(merged_json["esra-lifecycle"]["enabled"])
             self.assertIn("enabled=false", merged.stderr)
+            custom_esra = merged_json["esra-lifecycle-custom"]
+            self.assertEqual(
+                [{"type": "command", "command": "python3 /opt/company/runtime/esra_hook.py --audit"}],
+                custom_esra["Stop"],
+            )
+            self.assertEqual(
+                [{"matcher": "run_command", "hooks": [{"type": "command", "command": "python3 /opt/company/runtime/esra_hook.py --host antigravity --audit"}]}],
+                custom_esra["PreToolUse"],
+            )
+            stop_cmds = [h["command"] for h in merged_json["esra-lifecycle"]["Stop"]]
+            self.assertTrue(all("--data-dir" in cmd for cmd in stop_cmds))
+            self.assertFalse(any("/old/esra-runtime/" in cmd for cmd in stop_cmds))
 
             (config_home / "hooks.json").write_text("{invalid json with esra_hook.py")
             bad = subprocess.run(
