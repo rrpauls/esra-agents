@@ -440,10 +440,14 @@ fail closed without modification, and existing `joker-config.json`,
 
 In tactical mode on Antigravity, `SessionStart` injects prime guidance via
 `injectSteps`, `PostToolUse` classifies authoritative `run_command` exit headers
-(`Command exited with code N.`) and queues challenges without altering tool
-results (`{}`), the next `PreInvocation` delivers queued challenges as
-`injectSteps`, and `Stop` requests one re-entry (`decision: "continue"`) only
-when `!continuationActive`.
+(`Command exited with code N.`) and queues challenges in root-scoped shared
+session state without altering tool results (`{}`), the next `PreInvocation`
+renders queued challenges as best-effort `injectSteps` (clearing the queue
+before host acknowledgment; with concurrent subagents sharing
+`rootConversationId`, the next `PreInvocation` may fire on a sibling worker),
+and `Stop` requests one re-entry (`decision: "continue"`) only when
+`!continuationActive`. Non-`esra-lifecycle` named hook blocks in `hooks.json`
+are preserved verbatim on `--repair`.
 
 To revert tactical mode back to silent observation, run
 `sh adapters/antigravity/install.sh --user --profile observational --repair`. To

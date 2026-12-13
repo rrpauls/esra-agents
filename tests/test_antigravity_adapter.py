@@ -311,15 +311,17 @@ class AntigravityAdapterTests(unittest.TestCase):
                 self.assertEqual(0o600, stat.S_IMODE((config_home / "hooks.json").stat().st_mode))
                 self.assertEqual(0o700, stat.S_IMODE((config_home / "esra-runtime").stat().st_mode))
 
-            # 3. Foreign named block preservation + enabled=false preservation + malformed JSON refusal
+            # 3. Foreign named block preservation (including substring collisions & disabled/empty blocks) + enabled=false preservation + malformed JSON refusal
             mixed = {
                 "safety-gate": {
                     "enabled": False,
-                    "PreToolUse": [{"matcher": "run_command", "hooks": [{"command": "./safety.sh"}]}],
+                    "PreToolUse": [{"matcher": "run_command", "hooks": [{"command": "python3 /opt/company/esra_hook.py --audit"}]}],
                 },
+                "disabled-empty": {"enabled": False},
+                "empty-block": {},
                 "esra-lifecycle": {
                     "enabled": False,
-                    "Stop": [{"type": "command", "command": "python3 /old/esra_hook.py --host antigravity"}],
+                    "Stop": [{"type": "command", "command": "python3 /old/esra-runtime/esra_hook.py --host antigravity"}],
                 },
             }
             (config_home / "hooks.json").write_text(json.dumps(mixed))
@@ -330,6 +332,8 @@ class AntigravityAdapterTests(unittest.TestCase):
             self.assertEqual(0, merged.returncode, merged.stderr)
             merged_json = json.loads((config_home / "hooks.json").read_text())
             self.assertEqual(mixed["safety-gate"], merged_json["safety-gate"])
+            self.assertEqual(mixed["disabled-empty"], merged_json["disabled-empty"])
+            self.assertEqual(mixed["empty-block"], merged_json["empty-block"])
             self.assertFalse(merged_json["esra-lifecycle"]["enabled"])
             self.assertIn("enabled=false", merged.stderr)
 
@@ -455,6 +459,13 @@ class AntigravityAdapterTests(unittest.TestCase):
                 self.assertFalse((root / canary).exists())
                 self.assertFalse((tricky_proj / canary).exists())
             self.assertTrue((tricky_data / "joker" / f"{digest(('antigravity', 'tricky-agy-1'))}.json").is_file())
+
+            # Handled tactical CLI error/malformed-JSON inputs emit neutral {} for Antigravity
+            bad_json = subprocess.run(
+                ["/bin/sh", "-c", _command_for(tricky_hooks, "PreInvocation")],
+                cwd=root, env=run_env, input="{not json", text=True, capture_output=True, check=False,
+            )
+            self.assertEqual((0, "{}", ""), (bad_json.returncode, bad_json.stdout.strip(), bad_json.stderr))
 
 
 if __name__ == "__main__":

@@ -270,11 +270,15 @@ def verify_tree_clean(root: Path) -> None:
                 raise ValueError(f"refusing non-regular or hardlinked file: {entry}")
 
 
-def is_esra_handler(handler: object) -> bool:
+def is_owned_esra_handler(handler: object) -> bool:
     if not isinstance(handler, dict):
         return False
     cmd = handler.get("command")
-    return isinstance(cmd, str) and ("esra_hook.py" in cmd or "esra_joker.py" in cmd)
+    if not isinstance(cmd, str):
+        return False
+    return ("esra_hook.py" in cmd or "esra_joker.py" in cmd) and (
+        "--host antigravity" in cmd or "/esra-runtime/" in cmd or "/runtime/" in cmd
+    )
 
 
 def render_desired_obj() -> dict:
@@ -308,9 +312,9 @@ def render_desired_bytes() -> bytes:
     return (json.dumps(render_desired_obj(), indent=2) + "\n").encode("utf-8")
 
 
-def _clean_foreign_block(block_name: str, block: object) -> dict | None:
+def _clean_esra_reserved_block(block: object) -> dict | None:
     if not isinstance(block, dict):
-        raise ValueError(f"hooks.json hook block '{block_name}' must be an object")
+        raise ValueError("hooks.json hook block 'esra-lifecycle' must be an object")
     cleaned: dict = {}
     has_foreign = False
     for key, val in block.items():
@@ -319,22 +323,22 @@ def _clean_foreign_block(block_name: str, block: object) -> dict | None:
             continue
         if key in FLAT_EVENTS:
             if not isinstance(val, list):
-                raise ValueError(f"hooks.json '{block_name}.{key}' must be a list")
-            kept = [h for h in val if not is_esra_handler(h)]
+                raise ValueError(f"hooks.json 'esra-lifecycle.{key}' must be a list")
+            kept = [h for h in val if not is_owned_esra_handler(h)]
             if kept:
                 cleaned[key] = kept
                 has_foreign = True
         elif key in GROUPED_EVENTS:
             if not isinstance(val, list):
-                raise ValueError(f"hooks.json '{block_name}.{key}' must be a list")
+                raise ValueError(f"hooks.json 'esra-lifecycle.{key}' must be a list")
             kept_groups = []
             for group in val:
                 if not isinstance(group, dict):
-                    raise ValueError(f"hooks.json group in '{block_name}.{key}' must be an object")
+                    raise ValueError(f"hooks.json group in 'esra-lifecycle.{key}' must be an object")
                 handlers = group.get("hooks")
                 if not isinstance(handlers, list):
-                    raise ValueError(f"hooks.json group in '{block_name}.{key}' missing handlers list")
-                foreign = [h for h in handlers if not is_esra_handler(h)]
+                    raise ValueError(f"hooks.json group in 'esra-lifecycle.{key}' missing handlers list")
+                foreign = [h for h in handlers if not is_owned_esra_handler(h)]
                 if foreign:
                     kept_group = dict(group)
                     kept_group["hooks"] = foreign
@@ -373,6 +377,8 @@ def render_hooks_bytes() -> bytes:
     merged: dict = {}
     esra_disabled = False
     existing_esra = existing.get("esra-lifecycle")
+    if existing_esra is not None and not isinstance(existing_esra, dict):
+        raise ValueError("hooks.json hook block 'esra-lifecycle' must be an object")
     if isinstance(existing_esra, dict) and existing_esra.get("enabled") is False:
         esra_disabled = True
         print(
@@ -382,16 +388,14 @@ def render_hooks_bytes() -> bytes:
 
     for block_name, block_val in existing.items():
         if block_name == "esra-lifecycle":
-            foreign_part = _clean_foreign_block(block_name, block_val)
+            foreign_part = _clean_esra_reserved_block(block_val)
             if foreign_part:
                 custom_key = "esra-lifecycle-custom"
                 while custom_key in existing or custom_key in merged:
                     custom_key += "-kept"
                 merged[custom_key] = foreign_part
             continue
-        foreign_part = _clean_foreign_block(block_name, block_val)
-        if foreign_part is not None:
-            merged[block_name] = foreign_part
+        merged[block_name] = block_val
 
     esra_block = dict(desired["esra-lifecycle"])
     if esra_disabled:

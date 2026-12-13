@@ -835,9 +835,13 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "hook":
             raw = sys.stdin.read(1024 * 1024 + 1)
             if len(raw) > 1024 * 1024:
+                if host == "antigravity" and args.mode == "tactical":
+                    print("{}")
                 return 0
             payload = json.loads(raw) if raw.strip() else {}
             if not isinstance(payload, dict):
+                if host == "antigravity" and args.mode == "tactical":
+                    print("{}")
                 return 0
             base = resolve_data_dir(host, args.data_dir)
             decision = process_hook(host, payload, base, mode=args.mode, event_override=args.event,
@@ -859,6 +863,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         if args.command == "hook":
+            if host == "antigravity" and args.mode == "tactical":
+                print("{}")
             return 0
         print("Joker could not access valid local state.", file=sys.stderr)
         return 1
