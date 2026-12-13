@@ -365,15 +365,17 @@ actual hook execution still require an Antigravity integration run.
 
 ## MiniMax Code (`mcode` CLI)
 
-MiniMax Code (`mcode` v0.8.x) runs hooks through `/bin/sh` with a strict 10-second
-per-handler timeout limit, a fixed environment allowlist (`PATH`, `HOME`,
-`MINIMAX_HOOKS_DIR`, `MINIMAX_HOOKS_DATA`, `MINIMAX_PROJECT_DIR`), and five
-lifecycle events (`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`,
-`Stop` — `PostToolUseFailure` is not supported).
+MiniMax Code (`mcode` v0.8.x / v2) runs hooks through `/bin/sh` with a strict
+10-second per-handler timeout limit, a fixed environment allowlist (`PATH`,
+`HOME`, `MINIMAX_HOOKS_DIR`, `MINIMAX_HOOKS_DATA`, `MINIMAX_PROJECT_DIR`), and
+five lifecycle events (`SessionStart`, `UserPromptSubmit`, `PreToolUse`,
+`PostToolUse`, `Stop` — `PostToolUseFailure` is not supported). User-scoped v2
+hooks set `MINIMAX_HOOKS_DATA` to `~/.minimax/v2/hook-data/user`.
 
 Extract `esra-agents-minimax-code.zip` (or run from a repository checkout) and
 use the hardened POSIX installer `adapters/minimax-code/install.sh`, which
-refuses symlinked paths and silent overwrites:
+refuses symlinked paths and refuses silent overwrites unless `--repair` is
+explicitly passed:
 
 ```bash
 # Default observational profile (silent lifecycle counters only):
@@ -385,7 +387,18 @@ sh adapters/minimax-code/install.sh --project /path/to/repo
 sh adapters/minimax-code/install.sh --user --profile tactical
 # Or project-scoped:
 sh adapters/minimax-code/install.sh --project /path/to/repo --profile tactical
+
+# Idempotent repair / upgrade / profile switch (preserves joker-config.json, state, and non-ESRA hooks/skills):
+sh adapters/minimax-code/install.sh --user --profile tactical --repair
 ```
+
+**Single-prompt agent install/repair runbook:** If `install.sh` reports an
+existing partial, stale, or broken ESRA setup, re-run the exact target command
+with `--repair` (never manually delete non-ESRA skills or user state). Under
+`--repair`, empty or ESRA-only `hooks.json` files are atomically replaced,
+valid `hooks.json` files with non-ESRA handlers keep all foreign entries via an
+ESRA-scoped merge, invalid non-ESRA JSON and symlinked paths fail closed, and
+existing `joker-config.json`, `joker/*.json`, and `events.jsonl` are preserved.
 
 `--user` installs `~/.minimax/hooks.json`, `~/.minimax/esra-runtime/`, and
 `~/.minimax/skills/esra-*`. `--project <dir>` installs `.minimax/hooks.json`,
@@ -393,16 +406,21 @@ sh adapters/minimax-code/install.sh --project /path/to/repo --profile tactical
 be turned on in MiniMax Code Settings → Hooks → Project). Because `mcode` strips
 inherited shell environment variables, `--profile tactical` writes
 `joker-config.json` from `adapters/minimax-code/joker-config.example.json` into
-`$MINIMAX_HOOKS_DATA/joker-config.json` (or `.minimax/esra/joker-config.json` /
-`~/.minimax/esra/joker-config.json`) when absent, with `"allow_network_joker": false`
-by default.
+`$MINIMAX_HOOKS_DATA/joker-config.json` (auto-detecting
+`~/.minimax/v2/hook-data/user/joker-config.json` on v2 user installs, or
+`.minimax/esra/joker-config.json` / `~/.minimax/esra/joker-config.json`; `esra_joker.py`
+also falls back to `$MINIMAX_HOOKS_DIR/esra/joker-config.json` if absent in
+`$MINIMAX_HOOKS_DATA`) when absent, with `"allow_network_joker": false` by
+default.
 
 All hook entries set `"timeout": 8`. To revert tactical mode back to silent
-observation or remove ESRA from MiniMax Code, replace `hooks.json` with the
-observational profile (or remove `.minimax/hooks.json`, `.minimax/esra-runtime/`,
-and the `esra-*` skill folders) and run `python3 runtime/esra_joker.py reset --host minimax`.
-Package contract tests verify the stripped-env lifecycle and installer; live
-interactive `mcode` dispatch remains pending.
+observation (`--repair --profile observational`) or remove ESRA from MiniMax
+Code, run `install.sh --user --profile observational --repair` (or remove
+`hooks.json`, `esra-runtime/`, and `esra-*` skill folders) and run
+`python3 runtime/esra_joker.py reset --host minimax`. Live `mcode` 0.8.8 lab
+verification covers fresh install, dirty-state `--repair`, stripped-env
+observational (`events.jsonl`) and tactical PTC/`bash` hook dispatch
+(`joker/*.json`), privacy scans, and `0700`/`0600` permissions.
 
 ## Generic Agent Skills consumers
 
@@ -462,6 +480,6 @@ secrets or raw session identifiers are persisted.
 | Hermes / Agent / Desktop | git, local-path, release-zip, catalog-submission | manual-native / automatic-opt-in | native | local | native root/archive validation and registration; managed install/update/pin skipped: host package manager missing uv.lock |
 | OpenClaw / Gateway / CLI | git, local-path, release-zip, tarball, npm, catalog-submission | manual-native / manual-native | native | local | official-docs; package-contract-tested; live-integration-pending |
 | Google / Antigravity CLI / IDE / 2.0 custom | local-path, release-zip | manual-replace / manual-replace | native | local | official-docs; package-contract-tested; live-integration-pending |
-| MiniMax / MiniMax Code (mcode) CLI | local-path, release-zip, git | manual-replace / manual-replace | native | local | official-docs; package-contract-tested; live-integration-pending |
+| MiniMax / MiniMax Code (mcode) CLI | local-path, release-zip, git | manual-replace / manual-replace | native | local | live-verified on mcode 0.8.8 (fresh install, --repair, observational & tactical PTC/bash hooks, privacy & 0700/0600) |
 | Agent Skills / Generic consumers | manual-upload, local-path, git | manual-replace / manual-replace | none | none | official-docs; package-contract-tested; live-integration-pending |
 <!-- distribution-matrix:end -->

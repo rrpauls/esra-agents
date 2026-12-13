@@ -93,7 +93,9 @@ python3 runtime/esra_joker.py reset --host minimax --session task-1
 ```
 
 Optional local configuration lives in `<data-dir>/joker-config.json` (for
-example `$MINIMAX_HOOKS_DATA/joker-config.json` or `~/.minimax/esra/joker-config.json`)
+example `$MINIMAX_HOOKS_DATA/joker-config.json`, such as
+`~/.minimax/v2/hook-data/user/joker-config.json`, with fallback to
+`$MINIMAX_HOOKS_DIR/esra/joker-config.json` / `~/.minimax/esra/joker-config.json`)
 so hosts with stripped hook environments (`mcode`) do not depend on inherited
 shell variables:
 
