@@ -386,6 +386,171 @@ class OpenAICodexAdapterTests(unittest.TestCase):
             self.assertIn("symlink", link_err.stderr)
             self.assertEqual("keep", target.read_text())
 
+    def test_project_and_explicit_data_dir_binding_and_shell_quoting(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            home = root / "home"
+            user_codex = root / "user-codex"
+            plugin_data = root / "plugin-data"
+            env_data = root / "env-data"
+            project = root / "project-isolated"
+            for path in (home, user_codex, plugin_data, env_data, project):
+                path.mkdir()
+
+            # Plant competing user config (threshold=1) that must NOT be used by --project hooks.
+            (user_codex / "esra").mkdir()
+            (user_codex / "esra" / "joker-config.json").write_text(
+                json.dumps({"mode": "tactical", "changed_scope_threshold": 1, "allow_network_joker": False})
+            )
+
+            install_env = _stripped_codex_env(home, user_codex) | {
+                "PLUGIN_DATA": str(plugin_data),
+                "ESRA_DATA_DIR": str(env_data),
+            }
+            proj_res = subprocess.run(
+                ["/bin/sh", str(ADAPTER / "install.sh"), "--project", str(project), "--profile", "tactical"],
+                env=install_env, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(0, proj_res.returncode, proj_res.stderr)
+
+            # Customize project threshold=2 and run installed hooks under competing CODEX_HOME/PLUGIN_DATA/ESRA_DATA_DIR.
+            proj_data = project / ".codex" / "esra"
+            (proj_data / "joker-config.json").write_text(
+                json.dumps({"mode": "tactical", "changed_scope_threshold": 2, "allow_network_joker": False})
+            )
+            proj_hooks = json.loads((project / ".codex" / "hooks.json").read_text())["hooks"]
+            session_id = "01a26f99-proj-isolation-0001"
+            patch_1 = "*** Begin Patch\n*** Update File: src/one.py\n@@\n+x = 1\n*** End Patch"
+            patch_2 = "*** Begin Patch\n*** Update File: src/two.py\n@@\n+y = 2\n*** End Patch"
+
+            _run_hook(
+                proj_hooks["PostToolUse"][0]["hooks"][0]["command"],
+                {
+                    "hook_event_name": "PostToolUse", "session_id": session_id, "cwd": str(project),
+                    "tool_name": "apply_patch", "tool_use_id": "p1", "tool_input": {"command": patch_1},
+                    "tool_response": "Exit code: 0\nSuccess.\n",
+                },
+                install_env, project,
+            )
+            stop_1 = _run_hook(
+                proj_hooks["Stop"][0]["hooks"][0]["command"],
+                {"hook_event_name": "Stop", "session_id": session_id, "cwd": str(project), "stop_hook_active": False},
+                install_env, project,
+            )
+            self.assertEqual((0, ""), (stop_1.returncode, stop_1.stdout))
+            state_file = proj_data / "joker" / f"{digest(('openai', session_id))}.json"
+            self.assertFalse(json.loads(state_file.read_text())["audit_used"])
+
+            _run_hook(
+                proj_hooks["PostToolUse"][0]["hooks"][0]["command"],
+                {
+                    "hook_event_name": "PostToolUse", "session_id": session_id, "cwd": str(project),
+                    "tool_name": "apply_patch", "tool_use_id": "p2", "tool_input": {"command": patch_2},
+                    "tool_response": "Exit code: 0\nSuccess.\n",
+                },
+                install_env, project,
+            )
+            stop_2 = _run_hook(
+                proj_hooks["Stop"][0]["hooks"][0]["command"],
+                {"hook_event_name": "Stop", "session_id": session_id, "cwd": str(project), "stop_hook_active": False},
+                install_env, project,
+            )
+            self.assertEqual(0, stop_2.returncode)
+            self.assertTrue(json.loads(state_file.read_text())["audit_used"])
+            _run_hook(
+                proj_hooks["SessionEnd"][0]["hooks"][0]["command"],
+                {"hook_event_name": "SessionEnd", "session_id": session_id, "cwd": str(project)},
+                install_env, project,
+            )
+            self.assertTrue((proj_data / "events.jsonl").is_file())
+            self.assertFalse((user_codex / "esra" / "joker").exists())
+            self.assertFalse((plugin_data / "joker").exists())
+            self.assertFalse((env_data / "joker").exists())
+
+            # Explicit --data-dir on observational install + SessionEnd & upgrade to tactical with custom threshold.
+            explicit_data = root / "explicit-data"
+            obs_explicit = subprocess.run(
+                ["/bin/sh", str(ADAPTER / "install.sh"), "--user", "--data-dir", str(explicit_data)],
+                env=install_env, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(0, obs_explicit.returncode, obs_explicit.stderr)
+            obs_hooks = json.loads((user_codex / "hooks.json").read_text())["hooks"]
+            _run_hook(
+                obs_hooks["SessionStart"][0]["hooks"][0]["command"],
+                {"hook_event_name": "SessionStart", "session_id": "obs-explicit-1", "cwd": str(project)},
+                install_env, project,
+            )
+            _run_hook(
+                obs_hooks["SessionEnd"][0]["hooks"][0]["command"],
+                {"hook_event_name": "SessionEnd", "session_id": "obs-explicit-1", "cwd": str(project)},
+                install_env, project,
+            )
+            obs_events = [json.loads(line)["event"] for line in (explicit_data / "events.jsonl").read_text().splitlines()]
+            self.assertEqual(["SessionStart", "SessionEnd"], obs_events)
+            self.assertFalse((user_codex / "esra" / "events.jsonl").exists())
+            self.assertFalse((plugin_data / "events.jsonl").exists())
+            self.assertFalse((env_data / "events.jsonl").exists())
+
+            tac_explicit = subprocess.run(
+                ["/bin/sh", str(ADAPTER / "install.sh"), "--user", "--profile", "tactical",
+                 "--data-dir", str(explicit_data), "--repair"],
+                env=install_env, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(0, tac_explicit.returncode, tac_explicit.stderr)
+            (explicit_data / "joker-config.json").write_text(
+                json.dumps({"mode": "tactical", "changed_scope_threshold": 1, "allow_network_joker": False})
+            )
+            tac_hooks = json.loads((user_codex / "hooks.json").read_text())["hooks"]
+            tac_sid = "tac-explicit-1"
+            _run_hook(
+                tac_hooks["PostToolUse"][0]["hooks"][0]["command"],
+                {
+                    "hook_event_name": "PostToolUse", "session_id": tac_sid, "cwd": str(project),
+                    "tool_name": "apply_patch", "tool_use_id": "t1", "tool_input": {"command": patch_1},
+                    "tool_response": "Exit code: 0\nSuccess.\n",
+                },
+                install_env, project,
+            )
+            _run_hook(
+                tac_hooks["Stop"][0]["hooks"][0]["command"],
+                {"hook_event_name": "Stop", "session_id": tac_sid, "cwd": str(project), "stop_hook_active": False},
+                install_env, project,
+            )
+            tac_state = explicit_data / "joker" / f"{digest(('openai', tac_sid))}.json"
+            self.assertTrue(json.loads(tac_state.read_text())["audit_used"])
+
+            # Shell metacharacters & spaces in --project and --data-dir must be safely quoted (no expansion/side effects).
+            tricky_proj = root / "proj $DOLLAR 'q' $(touch pwn1) `touch pwn2` dir"
+            tricky_data = root / "data $VAR 's' $(touch pwn3) dir"
+            tricky_proj.mkdir()
+            tricky_res = subprocess.run(
+                ["/bin/sh", str(ADAPTER / "install.sh"), "--project", str(tricky_proj),
+                 "--data-dir", str(tricky_data), "--profile", "tactical"],
+                env=_stripped_codex_env(home, user_codex) | {"DOLLAR": "EXPANDED", "VAR": "EXPANDED"},
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(0, tricky_res.returncode, tricky_res.stderr)
+            tricky_hooks = json.loads((tricky_proj / ".codex" / "hooks.json").read_text())["hooks"]
+            run_env = _stripped_codex_env(home, user_codex) | {"DOLLAR": "EXPANDED", "VAR": "EXPANDED"}
+            start_out = _run_hook(
+                tricky_hooks["SessionStart"][0]["hooks"][0]["command"],
+                {"hook_event_name": "SessionStart", "session_id": "tricky-1", "cwd": str(tricky_proj)},
+                run_env, root,
+            )
+            self.assertEqual((0, ""), (start_out.returncode, start_out.stderr))
+            self.assertEqual("SessionStart", json.loads(start_out.stdout)["hookSpecificOutput"]["hookEventName"])
+            end_out = _run_hook(
+                tricky_hooks["SessionEnd"][0]["hooks"][0]["command"],
+                {"hook_event_name": "SessionEnd", "session_id": "tricky-1", "cwd": str(tricky_proj)},
+                run_env, root,
+            )
+            self.assertEqual((0, "", ""), (end_out.returncode, end_out.stdout, end_out.stderr))
+            for canary in ("pwn1", "pwn2", "pwn3"):
+                self.assertFalse((root / canary).exists(), f"shell expansion created {canary}")
+                self.assertFalse((tricky_proj / canary).exists(), f"shell expansion created {canary}")
+            self.assertTrue((tricky_data / "joker" / f"{digest(('openai', 'tricky-1'))}.json").is_file())
+            self.assertTrue((tricky_data / "events.jsonl").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

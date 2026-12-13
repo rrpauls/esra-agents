@@ -118,12 +118,16 @@ sh adapters/openai/install.sh --user --profile tactical --repair
 
 **Single-prompt agent install/repair runbook:** If `install.sh` reports an
 existing partial, stale, or broken ESRA setup, re-run the exact target command
-with `--repair`. Under `--repair`, empty or ESRA-only `hooks.json` files are
-atomically replaced, valid `hooks.json` files with non-ESRA handlers keep all
-foreign entries via an ESRA-scoped merge (preserving `"disableAllHooks": true` if
-set), invalid non-empty JSON `hooks.json` and any symlinked paths fail closed
-without modification, and existing `joker-config.json` (`$CODEX_HOME/esra/` or
-`.codex/esra/`), `joker/*.json`, and `events.jsonl` are preserved with
+with `--repair`. Every installed hook (including `observational` and
+`SessionEnd`) binds its resolved `esra-runtime/` executable and effective
+`--data-dir` (`--data-dir`, `.codex/esra` for `--project`, or `$PLUGIN_DATA` /
+`$CODEX_HOME/esra` for `--user`) as shell-quoted literals so project config and
+state stay isolated from user `CODEX_HOME`. Under `--repair`, empty or ESRA-only
+`hooks.json` files are atomically replaced, valid `hooks.json` files with
+non-ESRA handlers keep all foreign entries via an ESRA-scoped merge (preserving
+`"disableAllHooks": true` if set), invalid non-empty JSON `hooks.json` and any
+symlinked paths fail closed without modification, and existing
+`joker-config.json`, `joker/*.json`, and `events.jsonl` are preserved with
 `0700`/`0600` permissions.
 
 To revert tactical mode back to silent observation, run

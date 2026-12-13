@@ -143,6 +143,10 @@ if [ "$MODE" = "project" ]; then
   SKILLS_BASE="$PROJECT_DIR/.agents/skills"
 else
   CODEX_ROOT=${CODEX_HOME:-"$HOME/.codex"}
+  case "$CODEX_ROOT" in
+    /*) ;;
+    *) CODEX_ROOT="$(pwd)/$CODEX_ROOT" ;;
+  esac
   SKILLS_BASE="$CODEX_ROOT/skills"
 fi
 
@@ -179,21 +183,27 @@ if [ "$REPAIR" -eq 0 ]; then
   done
 fi
 
+if [ -n "$DATA_DIR_INPUT" ]; then
+  case "$DATA_DIR_INPUT" in
+    /*) DATA_DIR="$DATA_DIR_INPUT" ;;
+    *) DATA_DIR="$(pwd)/$DATA_DIR_INPUT" ;;
+  esac
+elif [ "$MODE" = "user" ] && [ -n "${PLUGIN_DATA:-}" ]; then
+  case "$PLUGIN_DATA" in
+    /*) DATA_DIR="$PLUGIN_DATA" ;;
+    *) DATA_DIR="$(pwd)/$PLUGIN_DATA" ;;
+  esac
+else
+  DATA_DIR="$CODEX_ROOT/esra"
+fi
+check_path "$DATA_DIR"
+
 if [ "$PROFILE" = "tactical" ]; then
   HOOKS_SRC="$ADAPTER_DIR/hooks.tactical.json"
-  if [ -n "$DATA_DIR_INPUT" ]; then
-    DATA_DIR="$DATA_DIR_INPUT"
-  elif [ "$MODE" = "user" ] && [ -n "${PLUGIN_DATA:-}" ]; then
-    DATA_DIR="$PLUGIN_DATA"
-  else
-    DATA_DIR="$CODEX_ROOT/esra"
-  fi
   CONFIG_DEST="$DATA_DIR/joker-config.json"
-  check_path "$DATA_DIR"
   check_path "$CONFIG_DEST"
 else
   HOOKS_SRC="$ADAPTER_DIR/hooks.json"
-  DATA_DIR=""
   CONFIG_DEST=""
 fi
 
@@ -201,6 +211,7 @@ python3 -I - "$PACKAGE_ROOT" "$HOOKS_SRC" "$HOOKS_DEST" "$CODEX_ROOT" "$RUNTIME_
 import json
 import os
 import secrets
+import shlex
 import shutil
 import stat
 import sys
@@ -228,13 +239,13 @@ from esra_paths import DESCRIPTOR_PATHS, refuse_symlink, secure_dir, secure_open
 
 repair = repair_raw == "1"
 hooks_src = Path(hooks_src_raw)
-hooks_dest = Path(hooks_dest_raw)
-codex_root = Path(codex_root_raw)
-runtime_dest = Path(runtime_dest_raw)
-skills_base = Path(skills_base_raw)
+hooks_dest = Path(os.path.abspath(hooks_dest_raw))
+codex_root = Path(os.path.abspath(codex_root_raw))
+runtime_dest = Path(os.path.abspath(runtime_dest_raw))
+skills_base = Path(os.path.abspath(skills_base_raw))
 config_example = Path(config_example_raw)
-data_dir = Path(data_dir_raw) if data_dir_raw else None
-config_dest = Path(config_dest_raw) if config_dest_raw else None
+data_dir = Path(os.path.abspath(data_dir_raw))
+config_dest = Path(os.path.abspath(config_dest_raw)) if config_dest_raw else None
 
 
 def verify_tree_clean(root: Path) -> None:
@@ -265,20 +276,21 @@ def is_esra_handler(handler: object) -> bool:
 
 
 def render_desired_bytes() -> bytes:
-    data = hooks_src.read_bytes().replace(b"/runtime/", b"/esra-runtime/")
-    if mode == "project":
-        parsed = json.loads(data.decode("utf-8"))
-        # Project-scoped hooks resolve relative to the project's .codex/esra-runtime directory
-        # via CODEX_HOME fallback or explicit absolute/relative project root.
-        prefix = str(codex_root).replace("\\", "\\\\").replace('"', '\\"')
-        for groups in parsed.get("hooks", {}).values():
-            for group in groups:
-                for handler in group.get("hooks", []):
-                    cmd = handler.get("command", "")
-                    cmd = cmd.replace("${PLUGIN_ROOT:-${CODEX_HOME:-$HOME/.codex}}", prefix)
-                    handler["command"] = cmd
-        return (json.dumps(parsed, indent=2) + "\n").encode("utf-8")
-    return data
+    parsed = json.loads(hooks_src.read_text(encoding="utf-8"))
+    joker_cmd = (
+        f"python3 {shlex.quote(str(runtime_dest / 'esra_joker.py'))} "
+        f"hook --host openai --mode tactical --data-dir {shlex.quote(str(data_dir))}"
+    )
+    hook_cmd = (
+        f"python3 {shlex.quote(str(runtime_dest / 'esra_hook.py'))} "
+        f"--host openai --data-dir {shlex.quote(str(data_dir))}"
+    )
+    for groups in parsed.get("hooks", {}).values():
+        for group in groups:
+            for handler in group.get("hooks", []):
+                raw_cmd = handler.get("command", "")
+                handler["command"] = joker_cmd if "esra_joker.py" in raw_cmd else hook_cmd
+    return (json.dumps(parsed, indent=2) + "\n").encode("utf-8")
 
 
 def render_hooks_bytes() -> bytes:
@@ -438,6 +450,7 @@ try:
     refuse_symlink(skills_base)
     refuse_symlink(hooks_dest)
     refuse_symlink(runtime_dest)
+    refuse_symlink(data_dir)
     if repair:
         verify_tree_clean(runtime_dest)
         for skill_dir in skill_dirs:
@@ -450,6 +463,7 @@ try:
 
     secure_dir(codex_root)
     secure_dir(skills_base)
+    secure_dir(data_dir)
 
     hooks_bytes = render_hooks_bytes() if repair else render_desired_bytes()
     if repair and (hooks_dest.exists() or hooks_dest.is_symlink()):
@@ -461,8 +475,7 @@ try:
     for skill_dir in skill_dirs:
         install_directory(skill_dir, skills_base / skill_dir.name, executable_py=False)
 
-    if profile == "tactical" and data_dir is not None and config_dest is not None:
-        secure_dir(data_dir)
+    if profile == "tactical" and config_dest is not None:
         if not config_dest.exists() and not config_dest.is_symlink():
             write_exclusive(config_dest, config_example.read_bytes())
 except (OSError, ValueError) as exc:
@@ -476,6 +489,7 @@ else
 fi
 echo "$ACTION ESRA Codex CLI ($PROFILE profile) in $CODEX_ROOT"
 echo "Skills location: $SKILLS_BASE"
+echo "Data location: $DATA_DIR"
 if [ "$PROFILE" = "tactical" ] && [ -f "$CONFIG_DEST" ]; then
   echo "Tactical config: $CONFIG_DEST"
 fi
