@@ -1,0 +1,71 @@
+{
+  "description": "Opt-in ESRA tactical Joker blind-spot loop for Codex CLI.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${PLUGIN_ROOT:-${CODEX_HOME:-$HOME/.codex}}/runtime/esra_joker.py\" hook --host openai --mode tactical",
+            "timeout": 8
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${PLUGIN_ROOT:-${CODEX_HOME:-$HOME/.codex}}/runtime/esra_joker.py\" hook --host openai --mode tactical",
+            "timeout": 8
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${PLUGIN_ROOT:-${CODEX_HOME:-$HOME/.codex}}/runtime/esra_joker.py\" hook --host openai --mode tactical",
+            "timeout": 8
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${PLUGIN_ROOT:-${CODEX_HOME:-$HOME/.codex}}/runtime/esra_joker.py\" hook --host openai --mode tactical",
+            "timeout": 8
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${PLUGIN_ROOT:-${CODEX_HOME:-$HOME/.codex}}/runtime/esra_joker.py\" hook --host openai --mode tactical",
+            "timeout": 8
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${PLUGIN_ROOT:-${CODEX_HOME:-$HOME/.codex}}/runtime/esra_hook.py\" --host openai",
+            "timeout": 3
+          }
+        ]
+      }
+    ]
+  }
+}

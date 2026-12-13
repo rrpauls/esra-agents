@@ -86,9 +86,15 @@ def build_openai(output: Path) -> None:
         for path in source_files():
             relative = path.relative_to(ROOT).as_posix()
             add(archive, f"{plugin_root}/{relative}", read_source(path), path.suffix == ".py")
-        for relative in (".codex-plugin/plugin.json",):
+        for relative in (
+            ".codex-plugin/plugin.json",
+            "adapters/openai/hooks.tactical.json",
+            "adapters/openai/adapter.json",
+            "adapters/openai/joker-config.example.json",
+            "adapters/openai/install.sh",
+        ):
             path = ROOT / relative
-            add(archive, f"{plugin_root}/{relative}", read_source(path))
+            add(archive, f"{plugin_root}/{relative}", read_source(path), path.name == "install.sh")
 
 
 def build_claude(output: Path) -> None:
@@ -227,6 +233,14 @@ def build_openai_plugin(output: Path, *, web: bool = False) -> None:
             for path in source_files():
                 relative = path.relative_to(ROOT).as_posix()
                 add(archive, f"{archive_root}/{relative}", read_source(path), path.suffix == ".py")
+            for relative in (
+                "adapters/openai/hooks.tactical.json",
+                "adapters/openai/adapter.json",
+                "adapters/openai/joker-config.example.json",
+                "adapters/openai/install.sh",
+            ):
+                path = ROOT / relative
+                add(archive, f"{archive_root}/{relative}", read_source(path), path.name == "install.sh")
         else:
             for path in source_files():
                 relative = path.relative_to(ROOT).as_posix()

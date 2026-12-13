@@ -1,0 +1,22 @@
+{
+  "host": "openai",
+  "surface": "Codex CLI / Desktop",
+  "default_home": "~/.codex",
+  "minimum_host_version": "0.177.0",
+  "native_lifecycle_hook": true,
+  "events": [
+    "SessionStart",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+    "Stop",
+    "SessionEnd"
+  ],
+  "profiles": {
+    "observational": "hooks.json",
+    "tactical": "hooks.tactical.json"
+  },
+  "max_session_end_timeout_sec": 3,
+  "default_hook_timeout_sec": 8,
+  "trust_notes": "Codex CLI loads $CODEX_HOME/hooks.json and <repo>/.codex/hooks.json (plugin_hooks feature flag is removed in codex-cli 0.177.4). Local hooks require user trust review via /hooks (or --dangerously-bypass-hook-trust in vetted headless automation). SessionEnd hooks are clamped to 3 seconds."
+}

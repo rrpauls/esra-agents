@@ -14,6 +14,7 @@ try:
         FORBIDDEN_HOOK_SUBSTRINGS,
         validate_contract,
         validate_minimax_hooks,
+        validate_openai_hooks,
         validate_versions,
         version,
     )
@@ -23,6 +24,7 @@ except ImportError:
         FORBIDDEN_HOOK_SUBSTRINGS,
         validate_contract,
         validate_minimax_hooks,
+        validate_openai_hooks,
         validate_versions,
         version,
     )
@@ -58,6 +60,16 @@ def validate() -> list[str]:
         for forbidden in FORBIDDEN_HOOK_SUBSTRINGS:
             if forbidden in text.lower():
                 errors.append(f"{relative} mentions forbidden lifecycle content: {forbidden}")
+    for relative in ("adapters/openai/hooks.json", "adapters/openai/hooks.tactical.json"):
+        errors.extend(validate_openai_hooks(relative, (ROOT / relative).read_text(encoding="utf-8")))
+    openai_adapter = read("adapters/openai/adapter.json")
+    if openai_adapter.get("host") != "openai" or openai_adapter.get("native_lifecycle_hook") is not True:
+        errors.append("OpenAI Codex adapter must declare host=openai and native_lifecycle_hook=true")
+    if type(openai_adapter.get("max_session_end_timeout_sec")) is not int or openai_adapter["max_session_end_timeout_sec"] > 3:
+        errors.append("OpenAI Codex adapter must declare max_session_end_timeout_sec <= 3")
+    openai_joker_example = read("adapters/openai/joker-config.example.json")
+    if openai_joker_example.get("allow_network_joker") is not False or openai_joker_example.get("max_joker_calls") != 2:
+        errors.append("OpenAI Codex joker-config.example.json must default allow_network_joker=false and max_joker_calls=2")
     for relative in ("adapters/minimax-code/hooks.json", "adapters/minimax-code/hooks.tactical.json"):
         errors.extend(validate_minimax_hooks(relative, (ROOT / relative).read_text(encoding="utf-8")))
     minimax_adapter = read("adapters/minimax-code/adapter.json")

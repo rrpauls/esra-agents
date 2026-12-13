@@ -89,6 +89,58 @@ manual replacement and native removal/re-addition; Git marketplace upgrade does
 not update local catalog files. Older archive roots may be named
 `esra-agents-marketplace/`.
 
+### Codex CLI (`codex`) hooks, skills & `--repair` runbook
+
+On `codex-cli 0.177.4`, native plugins install skills cleanly via
+`codex plugin add`, whereas `plugin_hooks` is removed: lifecycle hooks only
+execute from user `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`) or
+project `.codex/hooks.json` across `SessionStart`, `UserPromptSubmit`,
+`PreToolUse`, `PostToolUse`, `Stop`, and `SessionEnd` (where `SessionEnd` is
+capped at 3 seconds), and require approval in `/hooks` (or
+`--dangerously-bypass-hook-trust` for vetted headless automation).
+
+To install or repair Codex CLI hooks, skills, and the self-contained ESRA
+runtime in one pass (from an extracted `esra-agents-openai/` plugin directory
+or repository checkout):
+
+```bash
+# Default observational profile (silent lifecycle counters only):
+sh adapters/openai/install.sh --user
+# Or project-scoped (.codex/hooks.json, .codex/esra-runtime/, .agents/skills/esra-*):
+sh adapters/openai/install.sh --project /path/to/repo
+
+# Opt-in tactical Joker profile (Blind-Spot Hunt across Bash & apply_patch):
+sh adapters/openai/install.sh --user --profile tactical
+
+# Idempotent repair / upgrade / profile switch (preserves joker-config.json, state, and non-ESRA hooks/skills):
+sh adapters/openai/install.sh --user --profile tactical --repair
+```
+
+**Single-prompt agent install/repair runbook:** If `install.sh` reports an
+existing partial, stale, or broken ESRA setup, re-run the exact target command
+with `--repair`. Every installed hook (including `observational` and
+`SessionEnd`) binds its resolved `esra-runtime/` executable and effective
+`--data-dir` (`--data-dir`, `.codex/esra` for `--project`, or `$PLUGIN_DATA` /
+`$CODEX_HOME/esra` for `--user`) as shell-quoted literals so project config and
+state stay isolated from user `CODEX_HOME`. Under `--repair`, empty or ESRA-only
+`hooks.json` files are atomically replaced, valid `hooks.json` files with
+non-ESRA handlers keep all foreign entries via an ESRA-scoped merge (preserving
+`"disableAllHooks": true` if set), invalid non-empty JSON `hooks.json` and any
+symlinked paths fail closed without modification, and existing
+`joker-config.json`, `joker/*.json`, and `events.jsonl` are preserved with
+`0700`/`0600` permissions.
+
+To revert tactical mode back to silent observation, run
+`sh adapters/openai/install.sh --user --profile observational --repair`. To
+remove ESRA from Codex CLI, remove `esra-runtime/` and the `esra-*` skill
+folders, remove `hooks.json` **only if it contains ESRA hooks solely** (if
+`hooks.json` contains merged non-ESRA hooks, edit it to delete only the ESRA
+handler entries rather than deleting the file), and run
+`python3 runtime/esra_joker.py reset --host openai`. Live `codex-cli 0.177.4`
+lab verification covers native `codex plugin` lifecycle, fresh install,
+dirty-state `--repair`, foreign merge preservation, observational (`events.jsonl`)
+dispatch, and tactical `Bash`/`apply_patch` Blind-Spot Hunt injection.
+
 ChatGPT Desktop local sources and GitHub-managed workspace catalogs below are
 separate host surfaces. Hooks require the host's script trust and Python runtime.
 Installation/discovery does not prove hook execution or skill use in a new chat.
@@ -472,7 +524,7 @@ secrets or raw session identifiers are persisted.
 <!-- Generated from distributions/targets.json; do not edit. -->
 | Host / surface | Install modes (preferred first) | Stable / edge updates | Hooks | Runtime | Verification |
 |---|---|---|---|---|---|
-| OpenAI / Codex / Desktop | native-marketplace, git, release-zip, local-path | manual-native / manual-native | runtime-dependent | local | isolated native local and tracked Git marketplace/add/list/upgrade/remove; live hooks pending |
+| OpenAI / Codex / Desktop | native-marketplace, git, release-zip, local-path | manual-native / manual-native | runtime-dependent | local | isolated native marketplace add/list/remove and repair; live codex-cli 0.177.4 observational and tactical hooks verified |
 | OpenAI / ChatGPT GitHub workspace marketplace | native-marketplace, git | automatic / automatic | runtime-dependent | environment-dependent | official-docs; package-contract-tested; live-integration-pending |
 | OpenAI / ChatGPT Work runtime | release-zip, local-path | manual-replace / manual-replace | runtime-dependent | environment-dependent | official-docs; package-contract-tested; live-integration-pending |
 | OpenAI / ChatGPT Web / public directory | manual-upload, catalog-submission | manual-replace / manual-replace | none | none | official-docs; package-contract-tested; live-integration-pending |

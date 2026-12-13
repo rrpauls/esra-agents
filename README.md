@@ -93,7 +93,7 @@ for the exact claim boundaries.
 <!-- Generated from distributions/targets.json; do not edit. -->
 | Host / surface | Install modes (preferred first) | Stable / edge updates | Hooks | Runtime | Verification |
 |---|---|---|---|---|---|
-| OpenAI / Codex / Desktop | native-marketplace, git, release-zip, local-path | manual-native / manual-native | runtime-dependent | local | isolated native local and tracked Git marketplace/add/list/upgrade/remove; live hooks pending |
+| OpenAI / Codex / Desktop | native-marketplace, git, release-zip, local-path | manual-native / manual-native | runtime-dependent | local | isolated native marketplace add/list/remove and repair; live codex-cli 0.177.4 observational and tactical hooks verified |
 | OpenAI / ChatGPT GitHub workspace marketplace | native-marketplace, git | automatic / automatic | runtime-dependent | environment-dependent | official-docs; package-contract-tested; live-integration-pending |
 | OpenAI / ChatGPT Work runtime | release-zip, local-path | manual-replace / manual-replace | runtime-dependent | environment-dependent | official-docs; package-contract-tested; live-integration-pending |
 | OpenAI / ChatGPT Web / public directory | manual-upload, catalog-submission | manual-replace / manual-replace | none | none | official-docs; package-contract-tested; live-integration-pending |

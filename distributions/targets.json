@@ -14,6 +14,11 @@
         "plugin.json",
         ".codex-plugin/plugin.json",
         "adapters/openai/hooks.json",
+        "adapters/openai/hooks.tactical.json",
+        "adapters/openai/adapter.json",
+        "adapters/openai/joker-config.example.json",
+        "adapters/openai/install.sh",
+        "runtime/esra_joker.py",
         "runtime/esra_runtime.py",
         "VERSION"
       ]
@@ -25,6 +30,11 @@
         "plugin.json",
         ".codex-plugin/plugin.json",
         "adapters/openai/hooks.json",
+        "adapters/openai/hooks.tactical.json",
+        "adapters/openai/adapter.json",
+        "adapters/openai/joker-config.example.json",
+        "adapters/openai/install.sh",
+        "runtime/esra_joker.py",
         "runtime/esra_runtime.py",
         "VERSION"
       ]
@@ -139,7 +149,7 @@
       "runtime_capability": "local",
       "required_manifest": ".codex-plugin/plugin.json",
       "external_publication_requirement": "none",
-      "verification_status": "isolated native local and tracked Git marketplace/add/list/upgrade/remove; live hooks pending",
+      "verification_status": "isolated native marketplace add/list/remove and repair; live codex-cli 0.177.4 observational and tactical hooks verified",
       "sources": [
         "https://developers.openai.com/plugins/build/plugins"
       ],
