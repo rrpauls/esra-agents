@@ -62,8 +62,59 @@ def matrix(data: dict | None = None) -> str:
 
 
 FORBIDDEN_HOOK_SUBSTRINGS = ("prompt_text", "transcript_path", "tool_input", "tool_output", "$prompt")
+ANTIGRAVITY_FLAT_EVENTS = frozenset({"SessionStart", "PreInvocation", "PostInvocation", "Stop"})
+ANTIGRAVITY_GROUPED_EVENTS = frozenset({"PreToolUse", "PostToolUse"})
+ANTIGRAVITY_HOOK_EVENTS = ANTIGRAVITY_FLAT_EVENTS | ANTIGRAVITY_GROUPED_EVENTS
 MINIMAX_HOOK_EVENTS = frozenset({"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"})
 OPENAI_HOOK_EVENTS = frozenset({"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "SessionEnd"})
+
+
+def validate_antigravity_hooks(label: str, text: str) -> list[str]:
+    errors: list[str] = []
+    lowered = text.lower()
+    for forbidden in FORBIDDEN_HOOK_SUBSTRINGS:
+        if forbidden in lowered:
+            errors.append(f"{label} mentions forbidden lifecycle content: {forbidden}")
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        return errors + [f"{label}: invalid JSON: {exc}"]
+    if not isinstance(data, dict) or not data:
+        return errors + [f"{label}: hook manifest must be a non-empty JSON object"]
+    for block_name, block in data.items():
+        if not isinstance(block, dict) or not block:
+            errors.append(f"{label}: hook block '{block_name}' must be a non-empty object")
+            continue
+        events = [k for k in block if k != "enabled"]
+        unexpected = sorted(set(events) - ANTIGRAVITY_HOOK_EVENTS)
+        if unexpected:
+            errors.append(f"{label}: unsupported Antigravity events in '{block_name}': {', '.join(unexpected)}")
+        for event_name in events:
+            if event_name not in ANTIGRAVITY_HOOK_EVENTS:
+                continue
+            entries = block[event_name]
+            if not isinstance(entries, list) or not entries:
+                errors.append(f"{label}: {block_name}.{event_name} must define a non-empty list")
+                continue
+            if event_name in ANTIGRAVITY_FLAT_EVENTS:
+                handlers = entries
+            else:
+                handlers = []
+                for group in entries:
+                    if not isinstance(group, dict) or not isinstance(group.get("hooks"), list) or not group["hooks"]:
+                        errors.append(f"{label}: {block_name}.{event_name} group must define matcher and non-empty hooks")
+                        continue
+                    handlers.extend(group["hooks"])
+            for handler in handlers:
+                if not isinstance(handler, dict) or handler.get("type", "command") != "command":
+                    errors.append(f"{label}: {block_name}.{event_name} handler must have type=command")
+                    continue
+                if not isinstance(handler.get("command"), str) or not handler["command"].strip():
+                    errors.append(f"{label}: {block_name}.{event_name} handler missing command")
+                timeout = handler.get("timeout", 8)
+                if type(timeout) is not int or not 1 <= timeout <= 30:
+                    errors.append(f"{label}: {block_name}.{event_name} handler timeout must be integer 1..30")
+    return errors
 
 
 def validate_openai_hooks(label: str, text: str) -> list[str]:

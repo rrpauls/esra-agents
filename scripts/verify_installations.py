@@ -232,7 +232,9 @@ def commands(host: str, cli: str, plugin: Path, *, install: bool, source: str | 
         return steps
     if host == "antigravity" and install:
         return [[cli, "plugin", "install", str(plugin)], [cli, "plugin", "list"],
-                [cli, "plugin", "uninstall", "esra-agents"]]
+                [cli, "plugin", "uninstall", "esra-agents"],
+                ["/bin/sh", str(plugin / "adapters/antigravity/install.sh"), "--user"],
+                ["/bin/sh", str(plugin / "adapters/antigravity/install.sh"), "--user", "--profile", "tactical", "--repair"]]
     if host == "minimax-code" and install:
         return [["/bin/sh", str(plugin / "adapters/minimax-code/install.sh"), "--user"],
                 ["/bin/sh", str(plugin / "adapters/minimax-code/install.sh"), "--user", "--profile", "tactical", "--repair"],

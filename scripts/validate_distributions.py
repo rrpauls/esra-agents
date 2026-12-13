@@ -19,9 +19,13 @@ except ImportError:
     from build_distributions import ROOT, build
 
 try:
-    from .distribution_contract import contract, validate_minimax_hooks, validate_openai_hooks, version
+    from .distribution_contract import (
+        contract, validate_antigravity_hooks, validate_minimax_hooks, validate_openai_hooks, version,
+    )
 except ImportError:
-    from distribution_contract import contract, validate_minimax_hooks, validate_openai_hooks, version
+    from distribution_contract import (
+        contract, validate_antigravity_hooks, validate_minimax_hooks, validate_openai_hooks, version,
+    )
 
 EXPECTED = {
     name: {f"{value['root']}/{p}" if value["root"] else p for p in value["required_files"]}
@@ -135,8 +139,8 @@ def validate_package(name: str, archive: ZipFile) -> list[str]:
             continue
         manifest = json.loads(read(path))
         if name == "esra-agents-antigravity.zip" and path == "plugin.json":
-            if set(manifest) != {"name", "description"} or manifest["name"] != "esra-agents" or not isinstance(manifest["description"], str):
-                errors.append("Antigravity native manifest violates closed schema")
+            if set(manifest) != {"name", "version", "description"} or manifest["name"] != "esra-agents" or manifest["version"] != version() or not isinstance(manifest["description"], str):
+                errors.append("Antigravity native manifest violates schema")
         elif manifest.get("version") != version():
             errors.append(f"{name}: version drift in {path}")
         if path in {"plugin.json", ".codex-plugin/plugin.json"}:
@@ -153,6 +157,15 @@ def validate_package(name: str, archive: ZipFile) -> list[str]:
             errors.append("Claude archive marketplace version drift")
         if "${CLAUDE_PLUGIN_ROOT}/runtime/esra_hook.py" not in read("hooks/hooks.json").decode():
             errors.append("Claude archive hooks do not resolve from the plugin root")
+    if name == "esra-agents-antigravity.zip":
+        for hook_file in ("hooks.json", "adapters/antigravity/hooks.json", "adapters/antigravity/hooks.tactical.json"):
+            errors.extend(validate_antigravity_hooks(f"{name}:{hook_file}", read(hook_file).decode()))
+        for meta_file in ("adapters/antigravity/adapter.json", "adapters/antigravity/joker-config.example.json"):
+            if not isinstance(json.loads(read(meta_file)), dict):
+                errors.append(f"{name}: {meta_file} must be a JSON object")
+        installer = archive.getinfo(f"{root}/adapters/antigravity/install.sh")
+        if not ((installer.external_attr >> 16) & 0o111):
+            errors.append(f"{name}: adapters/antigravity/install.sh must be executable")
     if name in {"esra-agents-openai.zip", "esra-agents-openai-plugin.zip"}:
         for hook_file in ("adapters/openai/hooks.json", "adapters/openai/hooks.tactical.json"):
             errors.extend(validate_openai_hooks(f"{name}:{hook_file}", read(hook_file).decode()))

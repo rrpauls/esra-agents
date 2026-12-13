@@ -392,13 +392,70 @@ promotion. Do not broaden the ordinary agent's scope.
 
 ## Google Antigravity CLI / IDE / 2.0
 
-Extract `esra-agents-antigravity.zip` and install the **inner plugin directory**:
+Extract `esra-agents-antigravity.zip` and install the **inner plugin directory**
+(which bundles `plugin.json` with `name`, `version`, and `description`, six
+skills, and root `hooks.json` across `SessionStart`, `PreInvocation`,
+`PreToolUse`, `PostToolUse`, `PostInvocation`, and `Stop`):
 
 ```bash
+agy plugin validate ./esra-agents-antigravity
 agy plugin install /absolute/path/to/esra-agents-antigravity
 agy plugin list
 agy plugin uninstall esra-agents
 ```
+
+### Antigravity CLI / IDE hooks, skills & `--repair` runbook
+
+For standalone user or project setups (without `agy plugin install`), or to
+enable the opt-in tactical Joker profile, use the hardened POSIX installer
+`adapters/antigravity/install.sh` (from an extracted `esra-agents-antigravity/`
+directory or repository checkout):
+
+```bash
+# Default observational profile (silent lifecycle counters only):
+sh adapters/antigravity/install.sh --user
+# Or project-scoped (.agents/hooks.json, .agents/esra-runtime/, .agents/skills/esra-*):
+sh adapters/antigravity/install.sh --project /path/to/repo
+
+# Opt-in tactical Joker profile (Blind-Spot Hunt with PreInvocation injectSteps & Stop continuation):
+sh adapters/antigravity/install.sh --user --profile tactical
+
+# Idempotent repair / upgrade / profile switch (preserves joker-config.json, state, and foreign hooks/skills):
+sh adapters/antigravity/install.sh --user --profile tactical --repair
+```
+
+**Single-prompt agent install/repair runbook:** If `install.sh` reports an
+existing partial, stale, or broken ESRA setup, re-run the exact target command
+with `--repair` (repeating `--data-dir` if a nondefault data directory was
+selected). `--user` targets `$AGY_CONFIG_HOME` (default `~/.gemini/config`),
+and `--project <dir>` targets `<dir>/.agents`. Every installed hook binds its
+resolved `esra-runtime/` script path and effective `--data-dir` (`--data-dir`,
+`.agents/esra` for `--project`, or `$PLUGIN_DATA` / `$AGY_CONFIG_HOME/esra` for
+`--user`) as shell-quoted literals. Under `--repair`, empty `hooks.json` files
+are atomically replaced, foreign named hook blocks and `"enabled": false` on
+`esra-lifecycle` are preserved, malformed non-empty JSON and symlinked paths
+fail closed without modification, and existing `joker-config.json`,
+`joker/*.json`, `events.jsonl`, and non-ESRA skills are preserved with
+`0700`/`0600` permissions.
+
+In tactical mode on Antigravity, `SessionStart` injects prime guidance via
+`injectSteps`, `PostToolUse` classifies authoritative `run_command` exit headers
+(`Command exited with code N.`) and queues challenges in root-scoped shared
+session state without altering tool results (`{}`), the next `PreInvocation`
+renders queued challenges as best-effort `injectSteps` (clearing the queue
+before host acknowledgment; with concurrent subagents sharing
+`rootConversationId`, the next `PreInvocation` may fire on a sibling worker),
+and `Stop` requests one re-entry (`decision: "continue"`) only when
+`!continuationActive`. Non-`esra-lifecycle` named hook blocks in `hooks.json`
+are preserved verbatim on `--repair`.
+
+To revert tactical mode back to silent observation, run
+`sh adapters/antigravity/install.sh --user --profile observational --repair`. To
+remove ESRA standalone installs, remove `esra-runtime/` and `esra-*` skills,
+remove `hooks.json` **only if it contains `esra-lifecycle` solely** (if
+`hooks.json` contains foreign named hook blocks, remove only the
+`esra-lifecycle` entry rather than deleting the file), and run
+`python3 runtime/esra_joker.py reset --host antigravity`.
 
 Manual IDE/2.0 installs place that folder in workspace `.agents/plugins/` or
 `~/.gemini/config/plugins/`; CLI staging uses its own managed profile directory.
@@ -406,13 +463,12 @@ Do not unzip the enclosing folder inside another `esra-agents` folder. Custom
 updates are manual replacement/reinstall. Build from a checkout of stable, main,
 a tag or SHA to select the source channel for local development. Remove a manually
 placed folder to uninstall; inspect `/hooks` and skill discovery after approval.
-
-The native closed manifest accepts `name` and `description`; version is in
-`distribution.json` and VERSION. The generic repository-root Agent Plugins
-manifest is **not** a native Antigravity manifest. Use the generated package.
-No curated Marketplace listing or automatic update is claimed. Hooks execute
-only after host trust and Python provisioning. Relative command resolution and
-actual hook execution still require an Antigravity integration run.
+`distribution.json` and `VERSION` keep standalone release metadata alongside
+`plugin.json`. No curated Marketplace listing or automatic update is claimed.
+Hooks execute after host trust and Python provisioning. Live `agy 1.5.30`
+lab verification covers native `agy plugin` lifecycle, fresh install,
+dirty-state `--repair`, foreign hook block preservation, observational
+(`events.jsonl`), and tactical `PreInvocation`/`Stop` hook dispatch.
 [Google's schema and installation paths](https://antigravity.google/docs/plugins).
 
 ## MiniMax Code (`mcode` CLI)
@@ -537,7 +593,7 @@ secrets or raw session identifiers are persisted.
 | xAI / Grok Web / Bot instructions | manual-upload | manual-replace / manual-replace | none | none | file guidance only; persistent Bot skills and ZIP import unverified |
 | Hermes / Agent / Desktop | git, local-path, release-zip, catalog-submission | manual-native / automatic-opt-in | native | local | native root/archive validation and registration; managed install/update/pin skipped: host package manager missing uv.lock |
 | OpenClaw / Gateway / CLI | git, local-path, release-zip, tarball, npm, catalog-submission | manual-native / manual-native | native | local | official-docs; package-contract-tested; live-integration-pending |
-| Google / Antigravity CLI / IDE / 2.0 custom | local-path, release-zip | manual-replace / manual-replace | native | local | official-docs; package-contract-tested; live-integration-pending |
+| Google / Antigravity CLI / IDE / 2.0 custom | local-path, release-zip | manual-replace / manual-replace | native | local | isolated agy plugin lifecycle and repair; live agy 1.5.30 observational and tactical hooks verified |
 | MiniMax / MiniMax Code (mcode) CLI | local-path, release-zip, git | manual-replace / manual-replace | native | local | live-verified on mcode 0.8.8 (fresh install, --repair, observational & tactical PTC/bash hooks, privacy & 0700/0600) |
 | Agent Skills / Generic consumers | manual-upload, local-path, git | manual-replace / manual-replace | none | none | official-docs; package-contract-tested; live-integration-pending |
 <!-- distribution-matrix:end -->

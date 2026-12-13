@@ -96,10 +96,12 @@ Optional local configuration lives in `<data-dir>/joker-config.json` (for
 example `$MINIMAX_HOOKS_DATA/joker-config.json`, such as
 `~/.minimax/v2/hook-data/user/joker-config.json`, with fallback to
 `$MINIMAX_HOOKS_DIR/esra/joker-config.json` / `~/.minimax/esra/joker-config.json`;
-or `$CODEX_HOME/esra/joker-config.json`, `.codex/esra/joker-config.json`, or
-explicit `--data-dir` for Codex CLI `openai`, which binds `--data-dir` into all
-installed hooks) so hosts with stripped hook environments (`mcode`, `codex`)
-do not depend on inherited shell variables:
+`$CODEX_HOME/esra/joker-config.json`, `.codex/esra/joker-config.json`, or explicit
+`--data-dir` for Codex CLI `openai`; and `$AGY_CONFIG_HOME/esra/joker-config.json`,
+`.agents/esra/joker-config.json`, `$PLUGIN_DATA`, or explicit `--data-dir` for
+Antigravity `antigravity`, all of which bind `--data-dir` into installed hooks)
+so hosts with stripped hook environments (`mcode`, `codex`) do not depend on
+inherited shell variables:
 
 - `mode`: `"tactical"`
 - `auto_enable_models`: model allowlist (`["minimax-m3", "minimax-m3.1-flash", "gpt-6-luna"]`)
@@ -108,8 +110,6 @@ do not depend on inherited shell variables:
 - `max_joker_calls`: `2`
 - `changed_scope_threshold`: `4` (distinct edited scopes before `Stop` triggers a pre-done audit)
 
-Note on Codex CLI (`openai`) `Bash` classification: Codex supplies `PostToolUse`
-`tool_response` for `Bash` as raw stdout/stderr text without an authoritative
-exit status, so `_is_read_only_shell` suppresses failure regexes on read-only
-commands and non-failing `Bash` output counts toward exploration heuristically
-rather than acting as a general exit-code detector.
+Note on host hook contracts:
+- Codex CLI (`openai`): `PostToolUse` `tool_response` for `Bash` is raw stdout/stderr text without an authoritative exit status, so `_is_read_only_shell` suppresses failure regexes on read-only commands and non-failing `Bash` output counts toward exploration heuristically rather than acting as a general exit-code detector.
+- Antigravity (`antigravity`): `PostToolUse` delivers nested `toolCall` + `result` (including `run_command`'s authoritative `Command exited with code N.` header) and accepts only `{}` or `overwriteResult`, so tactical `PostToolUse`/`PreToolUse` challenges queue in root-scoped `pending_injections` and emit as best-effort `injectSteps` on the next `PreInvocation` hook before the model call (queue cleared before host acknowledgment; if concurrent subagents share `rootConversationId`, the next `PreInvocation` may belong to a sibling worker), while `Stop` emits `{"decision": "continue", "reason": ...}` when `continuationActive` is false.

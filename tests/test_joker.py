@@ -635,6 +635,97 @@ class JokerTests(unittest.TestCase):
         self.assertEqual({"systemMessage": block_out["systemMessage"]},
                          joker.format_host_output("openai", "pre_stop", {**block_dec, "stop_hook_active": True}))
 
+    def test_antigravity_tool_call_exit_codes_and_deferred_preinvocation(self):
+        plugin_data = self.root / "agy-plugin-data"
+        with patch.dict(os.environ, {"PLUGIN_DATA": str(plugin_data)}, clear=True):
+            self.assertEqual(plugin_data, resolve_data_dir("antigravity"))
+        base = plugin_data
+        prime = joker.process_hook("antigravity", {"conversationId": SESSION, "hookEventName": "SessionStart"}, base, mode="tactical")
+        self.assertEqual(
+            {"injectSteps": [{"systemMessage": {"systemMessage": "Joker may challenge a proven stall or risky completion. The worker keeps execution ownership."}}]},
+            joker.format_host_output("antigravity", "session_start", prime),
+        )
+        # Successful read_file and exit-0 run_command containing error prose must NOT record failures.
+        for idx, (tool_name, args, result_text) in enumerate((
+            ("read_file", {"Path": "sample.json"}, 'Showing lines 1-1 of 1\n1: {"code": 404, "error": "example"}'),
+            ("run_command", {"CommandLine": "cat sample.json"}, 'Command exited with code 0.\n\nCommand output:\n{"error":"example"}\n'),
+        )):
+            dec = joker.process_hook(
+                "antigravity",
+                {
+                    "conversationId": SESSION, "hookEventName": "PostToolUse", "stepIdx": idx,
+                    "toolCall": {"id": f"tc_{idx}", "name": tool_name, "args": args},
+                    "result": result_text, "error": "",
+                },
+                base, mode="tactical",
+            )
+            self.assertEqual({}, dec)
+        mid = json.loads((base / "joker" / (digest(("antigravity", SESSION)) + ".json")).read_text())
+        self.assertEqual((0, 0, 2), (mid["consecutive_failures"], mid["steps_without_delta"], len(mid["investigation_digests"])))
+
+        # Two identical failing run_command calls (empty error, code 2 in result) queue pending_injections for PreInvocation.
+        for idx in range(2):
+            fail_dec = joker.process_hook(
+                "antigravity",
+                {
+                    "conversationId": SESSION, "rootConversationId": SESSION,
+                    "hookEventName": "PostToolUse", "stepIdx": 10 + idx,
+                    "toolCall": {"id": f"fail_{idx}", "name": "run_command", "args": {"CommandLine": "pytest"}},
+                    "result": f"Command exited with code 2.\n\nCommand output:\nAssertionError in 0.00{idx + 1}s\n",
+                    "error": "",
+                },
+                base, mode="tactical",
+            )
+            self.assertEqual({}, joker.format_host_output("antigravity", "post_tool", fail_dec))
+        deliver = joker.process_hook(
+            "antigravity",
+            {"conversationId": SESSION, "hookEventName": "PreInvocation", "invocationNum": 1},
+            base, mode="tactical",
+        )
+        deliver_out = joker.format_host_output("antigravity", "user_prompt", deliver)
+        self.assertIn("R1 Local", deliver_out["injectSteps"][0]["systemMessage"]["systemMessage"])
+        self.assertEqual("", deliver_out["terminationBehavior"])
+        # Second PreInvocation must not re-inject the same message.
+        self.assertEqual({}, joker.process_hook(
+            "antigravity", {"conversationId": SESSION, "hookEventName": "PreInvocation", "invocationNum": 2},
+            base, mode="tactical",
+        ))
+
+        # Subagent sharing rootConversationId edits UI via edit_file + failed_check -> Stop decision=continue when !continuationActive.
+        sub_id = "subagent-conv-9"
+        joker.process_hook(
+            "antigravity",
+            {
+                "conversationId": sub_id, "rootConversationId": SESSION,
+                "hookEventName": "PostToolUse", "stepIdx": 20, "check_passed": False,
+                "toolCall": {"id": "chk_1", "name": "run_command", "args": {"CommandLine": "pytest"}},
+                "result": "Command exited with code 1.\n", "error": "",
+            },
+            base, mode="tactical",
+        )
+        joker.process_hook(
+            "antigravity",
+            {
+                "conversationId": sub_id, "rootConversationId": SESSION,
+                "hookEventName": "PostToolUse", "stepIdx": 21,
+                "toolCall": {"id": "ed_1", "name": "edit_file", "args": {"Path": "src/view.css"}},
+                "result": "Made 1 replacement.", "error": "",
+            },
+            base, mode="tactical",
+        )
+        stop_dec = joker.process_hook(
+            "antigravity",
+            {"conversationId": SESSION, "hookEventName": "Stop", "continuationActive": False},
+            base, mode="tactical",
+        )
+        stop_out = joker.format_host_output("antigravity", "pre_stop", stop_dec)
+        self.assertEqual("continue", stop_out["decision"])
+        self.assertIn("R3 Meta", stop_out["reason"])
+        self.assertEqual({}, joker.format_host_output("antigravity", "pre_stop", {**stop_dec, "stop_hook_active": True}))
+        final = json.loads((base / "joker" / (digest(("antigravity", SESSION)) + ".json")).read_text())
+        self.assertTrue(final["ui_touched"])
+        self.assertEqual(2, final["joker_calls_used"])
+
 
 if __name__ == "__main__":
     unittest.main()

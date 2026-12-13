@@ -1,0 +1,18 @@
+{
+  "host": "antigravity",
+  "native_lifecycle_hook": true,
+  "hook_events": [
+    "SessionStart",
+    "PreInvocation",
+    "PreToolUse",
+    "PostToolUse",
+    "PostInvocation",
+    "Stop"
+  ],
+  "grouped_events": [
+    "PreToolUse",
+    "PostToolUse"
+  ],
+  "max_hook_timeout_sec": 30,
+  "default_hook_timeout_sec": 8
+}

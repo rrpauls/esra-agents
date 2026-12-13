@@ -28,9 +28,9 @@ MAX_JOKER_CALLS = 2
 MAX_SCOPES = 128
 DEFAULT_SCOPE_THRESHOLD = 4
 UI_SUFFIXES = {".css", ".scss", ".sass", ".html", ".jsx", ".tsx", ".svelte", ".vue", ".swift", ".xaml"}
-EDIT_TOOLS = {"edit", "write", "multiedit", "apply_patch", "replace", "writefile", "replace_file_content"}
+EDIT_TOOLS = {"edit", "edit_file", "write", "write_file", "multiedit", "apply_patch", "replace", "writefile", "replace_file_content"}
 READ_TOOLS = {"read", "grep", "glob", "search", "read_file", "view_file", "grep_search", "web_search"}
-EXPLORE_TOOLS = READ_TOOLS | {"ls", "find", "list_dir", "bash", "run_code"}
+EXPLORE_TOOLS = READ_TOOLS | {"ls", "find", "find_by_name", "list_dir", "bash", "run_code", "run_command"}
 VOLATILE_RESULT_KEYS = frozenset({
     "timing", "task_id", "child_tool_call_id", "parent_tool_call_id",
     "rawOutputPath", "fullOutputPath", "commandTimerStartedAt", "commandDeadlineAt",
@@ -71,6 +71,7 @@ def _new_state(host: str, key: str) -> dict:
         "consecutive_failures": 0, "last_failure": None, "failed_check": None,
         "edits_during_failure": 0, "challenged_rounds": [],
         "primed": False, "audit_used": False, "terminal": False, "last_verdict": None,
+        "pending_injections": [],
     }
 
 
@@ -140,6 +141,7 @@ def _strip_volatile(value: object) -> object:
     return value
 
 
+AGY_CMD_EXIT_RE = re.compile(r"^Command exited with code (\d+)\.")
 CODEX_READ_COMMANDS = frozenset({"cat", "head", "tail", "ls", "find", "rg", "grep", "pwd", "wc", "which"})
 CODEX_PATCH_PATH_RE = re.compile(r"^\*\*\*\s+(?:Add File|Update File|Delete File|Move to):\s+(.+?)\s*$", re.M)
 CODEX_EXIT_RE = re.compile(r"(?m)^Exit code:\s*(\d+)\b")
@@ -197,7 +199,8 @@ def _extract_result_signals(tool: str, result: object, event: dict, state: dict)
     is_run_code = host == "minimax" and tool == "run_code"
     is_codex_bash = host == "openai" and tool == "bash"
     is_codex_patch = host == "openai" and tool == "apply_patch"
-    raw_text = result if ((is_mcode_exec or is_codex_bash or is_codex_patch) and isinstance(result, str)) else ""
+    is_agy_cmd = host == "antigravity" and tool == "run_command"
+    raw_text = result if ((is_mcode_exec or is_codex_bash or is_codex_patch or is_agy_cmd) and isinstance(result, str)) else ""
     result_fields = result if isinstance(result, dict) else (_parse_json_dict(raw_text) if is_run_code else {})
     content_text = _content_text(result_fields) if is_mcode_exec else ""
     # Only run_code wraps a JSON {out, code} return envelope; bash stdout is arbitrary command output.
@@ -233,6 +236,11 @@ def _extract_result_signals(tool: str, result: object, event: dict, state: dict)
         if m := CODEX_EXIT_RE.search(raw_text):
             codex_patch_code = int(m.group(1))
 
+    agy_cmd_code: int | None = None
+    if is_agy_cmd and raw_text:
+        if m := AGY_CMD_EXIT_RE.match(raw_text):
+            agy_cmd_code = int(m.group(1))
+
     codex_bash_failed = False
     if is_codex_bash and raw_text:
         inputs = event.get("tool_input") if isinstance(event.get("tool_input"), dict) else {}
@@ -262,7 +270,7 @@ def _extract_result_signals(tool: str, result: object, event: dict, state: dict)
             _int_value(proc_out.get("exit_code")),
         )
     else:
-        outer_code_candidates = (_int_value(result_fields.get("exit_code")), codex_patch_code)
+        outer_code_candidates = (_int_value(result_fields.get("exit_code")), codex_patch_code, agy_cmd_code)
     outer_exit_code = next((code for code in outer_code_candidates if code is not None), None)
     if unobserved_child_fail_codes and (outer_exit_code is None or outer_exit_code == 0):
         exit_code: int | None = unobserved_child_fail_codes[0]
@@ -311,7 +319,7 @@ def _extract_result_signals(tool: str, result: object, event: dict, state: dict)
             fallback_text = proc_out.get("stdout") or content_text or raw_text
             if isinstance(fallback_text, str) and fallback_text.strip():
                 error_text = fallback_text
-        elif (is_codex_bash or is_codex_patch) and raw_text.strip():
+        elif (is_codex_bash or is_codex_patch or is_agy_cmd) and raw_text.strip():
             error_text = re.sub(r"\bin \d+(?:\.\d+)?m?s\b", "in <time>", raw_text)
 
     # Only suppress a run_code wrapper when every child call was already observed
@@ -342,8 +350,12 @@ def _extract_result_signals(tool: str, result: object, event: dict, state: dict)
     explore_payload: object = None
     if tool in READ_TOOLS and not failed and result:
         explore_payload = result
-    elif tool in {"ls", "find", "list_dir"} and not failed and result:
+    elif tool in {"ls", "find", "find_by_name", "list_dir"} and not failed and result:
         explore_payload = result
+    elif is_agy_cmd and not failed and isinstance(result, str):
+        stripped = result.strip()
+        if stripped and stripped != "Command exited with code 0.\n\nNo output from the command.":
+            explore_payload = result
     elif is_codex_bash and not failed and isinstance(result, (str, dict)):
         if isinstance(result, str):
             if result.strip():
@@ -380,7 +392,13 @@ def _observe(state: dict, event: dict) -> dict:
     tool = tool.lower() if isinstance(tool, str) else ""
     inputs = event.get("tool_input")
     inputs = inputs if isinstance(inputs, dict) else {}
-    target = event.get("scope") or inputs.get("file_path") or inputs.get("path") or inputs.get("filePath")
+    target = (
+        event.get("scope")
+        or inputs.get("file_path")
+        or inputs.get("path")
+        or inputs.get("filePath")
+        or inputs.get("Path")
+    )
     patch_scopes = _apply_patch_scopes(inputs, event.get("workspace")) if tool == "apply_patch" else []
     scope = _scope(target, event.get("workspace")) or (patch_scopes[0] if patch_scopes else None)
     scope_hash = scope[0] if scope else None
@@ -629,7 +647,10 @@ def process_hook(host: str, payload: dict, base: Path, *, mode: str = "observati
         raise ValueError("unknown Joker lifecycle profile")
     identity = _identity(event)
     name = event["event"]
-    if not identity or name not in {"session_start", "pre_tool", "post_tool", "pre_stop"}:
+    allowed_events = {"session_start", "pre_tool", "post_tool", "pre_stop"}
+    if host == "antigravity":
+        allowed_events.add("user_prompt")
+    if not identity or name not in allowed_events:
         return {}
     key = digest((host, identity))
     store = JokerState(base, host)
@@ -637,6 +658,7 @@ def process_hook(host: str, payload: dict, base: Path, *, mode: str = "observati
         store.prune()
     with store.lock(key):
         state = store.read(key) or _new_state(host, key)
+        state.setdefault("pending_injections", [])
         if type(state["joker_calls_used"]) is not int or not 0 <= state["joker_calls_used"] <= MAX_JOKER_CALLS:
             raise ValueError("invalid Joker budget")
         supplied = event["event_id"]
@@ -651,6 +673,13 @@ def process_hook(host: str, payload: dict, base: Path, *, mode: str = "observati
             state["primed"] = True
             store.save(key, state)
             return {"kind": "prime"}
+        if host == "antigravity" and name == "user_prompt":
+            pending = [msg for msg in state["pending_injections"] if isinstance(msg, str) and msg.strip()]
+            if not pending:
+                return {}
+            state["pending_injections"] = []
+            store.save(key, state)
+            return {"kind": "deliver_notices", "messages": pending}
 
         observation = _observe(state, event)
         eligible = observation["eligible"]
@@ -685,6 +714,10 @@ def process_hook(host: str, payload: dict, base: Path, *, mode: str = "observati
                 if kind == "stall_breaker":
                     state["steps_without_delta"] = 0
                 state["last_verdict"] = decision["verdict"]
+        if host == "antigravity" and name in {"pre_tool", "post_tool"} and decision.get("verdict") in {"MISS", "ESCALATE"}:
+            queued = _decision_message(decision)
+            if queued not in state["pending_injections"]:
+                _ring(state["pending_injections"], queued, 4)
         store.save(key, state)
         if decision and decision["kind"] != "lock_nudge":
             _bridge(base, controller_state_dir, host, state, decision, observation)
@@ -693,26 +726,50 @@ def process_hook(host: str, payload: dict, base: Path, *, mode: str = "observati
     return decision
 
 
+def _decision_message(decision: dict) -> str:
+    question = decision["blind_spot_question"]
+    if decision.get("verdict") == "ESCALATE":
+        question = f"Joker budget exhausted. {question}"
+    if decision.get("kind") == "lock_nudge":
+        zone = decision["locked_zone"][:19]
+        return f"Joker exclusion {zone} is active. {question}"
+    return question
+
+
 def format_host_output(host: str, event: str | None, decision: dict) -> dict:
-    if host not in {"minimax", "openai"} or not decision or decision.get("mode") == "observational":
+    if host not in {"minimax", "openai", "antigravity"} or not decision or decision.get("mode") == "observational":
+        return {}
+    if host == "antigravity":
+        if event == "session_start" and decision.get("kind") == "prime":
+            return {"injectSteps": [{"systemMessage": {"systemMessage": (
+                "Joker may challenge a proven stall or risky completion. The worker keeps execution ownership."
+            )}}]}
+        if event == "user_prompt" and decision.get("kind") == "deliver_notices":
+            messages = [m for m in decision.get("messages", []) if isinstance(m, str) and m.strip()]
+            if not messages:
+                return {}
+            return {
+                "injectSteps": [{"systemMessage": {"systemMessage": msg}} for msg in messages],
+                "terminationBehavior": "",
+            }
+        if event == "pre_stop" and decision.get("verdict") in {"MISS", "ESCALATE"}:
+            if not decision.get("stop_hook_active"):
+                return {"decision": "continue", "reason": _decision_message(decision)}
+            return {}
         return {}
     if event == "session_start" and decision.get("kind") == "prime":
         message = "Joker may challenge a proven stall or risky completion. The worker keeps execution ownership."
         return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": message}}
     if decision.get("verdict") not in {"MISS", "ESCALATE"}:
         return {}
-    question = decision["blind_spot_question"]
-    if decision["verdict"] == "ESCALATE":
-        question = f"Joker budget exhausted. {question}"
+    question = _decision_message(decision)
     if event == "pre_tool" and decision.get("kind") == "lock_nudge":
-        zone = decision["locked_zone"][:19]
-        msg = f"Joker exclusion {zone} is active. {question}"
         if host == "openai":
             return {
-                "hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": msg},
-                "systemMessage": msg,
+                "hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": question},
+                "systemMessage": question,
             }
-        return {"systemMessage": msg}
+        return {"systemMessage": question}
     if event == "post_tool":
         return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": question}}
     if event == "pre_tool":
@@ -778,16 +835,20 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "hook":
             raw = sys.stdin.read(1024 * 1024 + 1)
             if len(raw) > 1024 * 1024:
+                if host == "antigravity" and args.mode == "tactical":
+                    print("{}")
                 return 0
             payload = json.loads(raw) if raw.strip() else {}
             if not isinstance(payload, dict):
+                if host == "antigravity" and args.mode == "tactical":
+                    print("{}")
                 return 0
             base = resolve_data_dir(host, args.data_dir)
             decision = process_hook(host, payload, base, mode=args.mode, event_override=args.event,
                                     config_path=args.config, controller_state_dir=args.controller_state_dir)
             event = normalize_hook_event(host, payload, args.event)["event"]
             output = format_host_output(host, event, decision) if args.mode == "tactical" else {}
-            if output:
+            if output or (host == "antigravity" and args.mode == "tactical"):
                 print(json.dumps(output, sort_keys=True))
             return 0
         base = resolve_data_dir(host, args.data_dir)
@@ -802,6 +863,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         if args.command == "hook":
+            if host == "antigravity" and args.mode == "tactical":
+                print("{}")
             return 0
         print("Joker could not access valid local state.", file=sys.stderr)
         return 1
