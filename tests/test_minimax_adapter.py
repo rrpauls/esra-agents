@@ -402,6 +402,309 @@ class MiniMaxAdapterTests(unittest.TestCase):
             self.assertNotEqual(0, res_src.returncode)
             self.assertIn("symlink", res_src.stderr)
 
+    def test_installer_repair_recovery_preserves_state_and_foreign_hooks(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            home = root / "home"
+            home.mkdir()
+            v2_dir = home / ".minimax" / "v2"
+            v2_dir.mkdir(parents=True)
+
+            # 1. Fresh --user observational install
+            env = {"PATH": os.environ["PATH"], "HOME": str(home)}
+            fresh = subprocess.run(
+                ["/bin/sh", str(ADAPTER / "install.sh"), "--user"],
+                env=env, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(0, fresh.returncode, fresh.stderr)
+
+            user_minimax = home / ".minimax"
+            # Plant custom non-ESRA skill, state files, custom joker-config.json, and dirty corruption
+            custom_skill = user_minimax / "skills" / "custom-user-skill"
+            custom_skill.mkdir(parents=True)
+            (custom_skill / "SKILL.md").write_text("# Keep Me\n")
+
+            v2_data = user_minimax / "v2" / "hook-data" / "user"
+            (v2_data / "joker").mkdir(parents=True)
+            custom_cfg = b'{"mode": "tactical", "changed_scope_threshold": 6, "allow_network_joker": false}\n'
+            (v2_data / "joker-config.json").write_bytes(custom_cfg)
+            (v2_data / "joker-config.json").chmod(0o600)
+            (v2_data / "events.jsonl").write_text('{"kind":"lifecycle"}\n')
+            sample_state = v2_data / "joker" / ("a" * 64 + ".json")
+            sample_state.write_text('{"schema_version":1}\n')
+
+            # Corrupt ESRA state: remove 2 skills, remove esra_joker.py, drift hooks.json permissions & truncate
+            shutil.rmtree(user_minimax / "skills" / "esra-joker")
+            shutil.rmtree(user_minimax / "skills" / "esra-crisis")
+            (user_minimax / "esra-runtime" / "esra_joker.py").unlink()
+            (user_minimax / "hooks.json").write_bytes(b"")
+            (user_minimax / "hooks.json").chmod(0o644)
+
+            # Reinstall without --repair must still refuse
+            no_repair = subprocess.run(
+                ["/bin/sh", str(ADAPTER / "install.sh"), "--user", "--profile", "tactical"],
+                env=env, capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(0, no_repair.returncode)
+
+            # Repair & switch to tactical (detects v2 data dir automatically)
+            repaired = subprocess.run(
+                ["/bin/sh", str(ADAPTER / "install.sh"), "--user", "--profile", "tactical", "--repair"],
+                env=env, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(0, repaired.returncode, repaired.stderr)
+            self.assertTrue((user_minimax / "esra-runtime" / "esra_joker.py").is_file())
+            for skill in SKILLS:
+                self.assertTrue((user_minimax / "skills" / skill / "SKILL.md").is_file())
+            self.assertTrue((custom_skill / "SKILL.md").is_file())
+            self.assertEqual(custom_cfg, (v2_data / "joker-config.json").read_bytes())
+            self.assertEqual('{"kind":"lifecycle"}\n', (v2_data / "events.jsonl").read_text())
+            self.assertEqual('{"schema_version":1}\n', sample_state.read_text())
+            hooks_data = json.loads((user_minimax / "hooks.json").read_text())
+            self.assertIn("esra_joker.py", hooks_data["hooks"]["Stop"][0]["hooks"][0]["command"])
+            if os.name != "nt":
+                self.assertEqual(0o600, stat.S_IMODE((user_minimax / "hooks.json").stat().st_mode))
+                self.assertEqual(0o700, stat.S_IMODE((user_minimax / "esra-runtime").stat().st_mode))
+
+            # 2. Repair preserves foreign hooks in hooks.json and switches profile back to observational
+            hooks_data["hooks"]["PreToolUse"].insert(0, {
+                "matcher": "edit",
+                "hooks": [{"type": "command", "name": "Foreign guard", "command": "echo ok", "timeout": 5}],
+            })
+            hooks_data["hooks"]["PreCompact"] = [{
+                "hooks": [{"type": "command", "name": "Foreign compact", "command": "true", "timeout": 3}],
+            }]
+            (user_minimax / "hooks.json").write_text(json.dumps(hooks_data))
+            merged_repair = subprocess.run(
+                ["/bin/sh", str(ADAPTER / "install.sh"), "--user", "--profile", "observational", "--repair"],
+                env=env, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(0, merged_repair.returncode, merged_repair.stderr)
+            merged_hooks = json.loads((user_minimax / "hooks.json").read_text())
+            self.assertEqual("Foreign compact", merged_hooks["hooks"]["PreCompact"][0]["hooks"][0]["name"])
+            self.assertEqual("Foreign guard", merged_hooks["hooks"]["PreToolUse"][0]["hooks"][0]["name"])
+            self.assertEqual(
+                "ESRA observational lifecycle (PreToolUse)",
+                merged_hooks["hooks"]["PreToolUse"][1]["hooks"][0]["name"],
+            )
+
+            # 3. Repair refuses invalid non-ESRA hooks.json and refuses symlinks inside runtime
+            (user_minimax / "hooks.json").write_text("{corrupt non-esra json")
+            bad_json = subprocess.run(
+                ["/bin/sh", str(ADAPTER / "install.sh"), "--user", "--repair"],
+                env=env, capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(0, bad_json.returncode)
+            self.assertEqual("{corrupt non-esra json", (user_minimax / "hooks.json").read_text())
+
+            (user_minimax / "hooks.json").write_text('{"enabled": true, "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "esra_hook.py"}]}]}}')
+            evil_target = root / "do-not-touch"
+            evil_target.write_text("secret")
+            (user_minimax / "esra-runtime" / "sneaky").symlink_to(evil_target)
+            bad_link = subprocess.run(
+                ["/bin/sh", str(ADAPTER / "install.sh"), "--user", "--repair"],
+                env=env, capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(0, bad_link.returncode)
+            self.assertIn("symlink", bad_link.stderr)
+            self.assertEqual("secret", evil_target.read_text())
+
+    def test_real_mcode_ptc_and_bash_payload_shapes(self):
+        hooks = json.loads((ADAPTER / "hooks.tactical.json").read_text())["hooks"]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            home, project, data_dir = root / "home", root / "project", root / "v2" / "hook-data" / "user"
+            home.mkdir()
+            project.mkdir()
+            data_dir.mkdir(parents=True)
+            (home / ".minimax" / "esra").mkdir(parents=True)
+            (home / ".minimax" / "esra" / "joker-config.json").write_bytes((ADAPTER / "joker-config.example.json").read_bytes())
+            env = _stripped_mcode_env(home, ROOT, data_dir, project)
+            session_id = "mvs_live_ptc_shape_1"
+
+            # Healthy exploration via child bash + parent run_code wrapper (x4)
+            for idx in range(4):
+                child_id = f"child-read-{idx}"
+                res_child = _run_hook(
+                    hooks["PostToolUse"][0]["hooks"][0]["command"],
+                    {
+                        "hook_event_name": "PostToolUse",
+                        "session_id": session_id,
+                        "cwd": str(project),
+                        "tool_name": "bash",
+                        "tool_use_id": child_id,
+                        "tool_input": {"command": f"cat file_{idx}.py"},
+                        "tool_response": {
+                            "content": [{"type": "text", "text": f"print({idx})"}],
+                            "details": {
+                                "execution": {"status": "succeeded", "reason": "exited", "exitCode": 0},
+                                "timing": {"commandTimerStartedAt": 1000 + idx},
+                                "processOutput": {"stdout": f"print({idx})", "stderr": "", "exitCode": 0},
+                            },
+                        },
+                    },
+                    env, project,
+                )
+                self.assertEqual((0, "", ""), (res_child.returncode, res_child.stdout, res_child.stderr))
+                res_parent = _run_hook(
+                    hooks["PostToolUse"][0]["hooks"][0]["command"],
+                    {
+                        "hook_event_name": "PostToolUse",
+                        "session_id": session_id,
+                        "cwd": str(project),
+                        "tool_name": "run_code",
+                        "tool_use_id": f"call_ptc_{idx}",
+                        "tool_input": {"code": "await tools.bash(...)"},
+                        "tool_response": {
+                            "content": [{"type": "text", "text": json.dumps({"out": f"print({idx})"})}],
+                            "details": {"ptc": {"version": 1, "child_calls": [{"child_tool_call_id": child_id}]}},
+                        },
+                    },
+                    env, project,
+                )
+                self.assertEqual((0, "", ""), (res_parent.returncode, res_parent.stdout, res_parent.stderr))
+
+            state_file = data_dir / "joker" / f"{digest(('minimax', session_id))}.json"
+            state = json.loads(state_file.read_text())
+            self.assertEqual(0, state["steps_without_delta"])
+            self.assertEqual(0, state["joker_calls_used"])
+
+            # Failing bash inside run_code x2 -> first is silent, second triggers R1 Local (never burns Beat 2 on first fail)
+            for attempt in (1, 2):
+                child_fail_id = f"child-fail-{attempt}"
+                fail_child = _run_hook(
+                    hooks["PostToolUse"][0]["hooks"][0]["command"],
+                    {
+                        "hook_event_name": "PostToolUse",
+                        "session_id": session_id,
+                        "cwd": str(project),
+                        "tool_name": "bash",
+                        "tool_use_id": child_fail_id,
+                        "tool_input": {"command": "python3 test_app.py"},
+                        "tool_response": {
+                            "content": [{"type": "text", "text": "FAIL: AssertionError: -1 != 5"}],
+                            "details": {
+                                "is_error": True,
+                                "execution": {"status": "failed", "reason": "exited", "exitCode": 1, "message": "Command exited with code 1"},
+                                "processOutput": {"stdout": "", "stderr": "FAIL: AssertionError: -1 != 5", "exitCode": 1},
+                            },
+                        },
+                    },
+                    env, project,
+                )
+                fail_parent = _run_hook(
+                    hooks["PostToolUse"][0]["hooks"][0]["command"],
+                    {
+                        "hook_event_name": "PostToolUse",
+                        "session_id": session_id,
+                        "cwd": str(project),
+                        "tool_name": "run_code",
+                        "tool_use_id": f"call_fail_{attempt}",
+                        "tool_response": {
+                            "content": [{"type": "text", "text": 'PTC Bash child failed.\n{"out":"FAIL: AssertionError: -1 != 5","code":1}'}],
+                            "details": {"ptc": {
+                                "version": 1,
+                                "child_calls": [{"child_tool_call_id": child_fail_id}],
+                                "retained_facts": [{"kind": "bash_exit", "child_tool_call_id": child_fail_id, "exit_code": 1}],
+                            }},
+                        },
+                    },
+                    env, project,
+                )
+                self.assertEqual((0, "", ""), (fail_parent.returncode, fail_parent.stdout, fail_parent.stderr))
+                if attempt == 1:
+                    self.assertEqual("", fail_child.stdout)
+                else:
+                    out = json.loads(fail_child.stdout)
+                    self.assertIn("R1 Local", out["hookSpecificOutput"]["additionalContext"])
+
+            final = json.loads(state_file.read_text())
+            self.assertEqual(1, final["joker_calls_used"])
+            self.assertIsNotNone(final["last_failure"])
+            self.assertTrue(len(final["recent_error_digests"]) >= 1)
+            self.assertNotIn("AssertionError", state_file.read_text())
+
+    def test_repair_preserves_legacy_config_without_shadowing_and_protects_mixed_hooks(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            home = root / "home"
+            home.mkdir()
+            user_minimax = home / ".minimax"
+            v2_dir = user_minimax / "v2"
+            v2_data = v2_dir / "hook-data" / "user"
+            esra_dir = user_minimax / "esra"
+            v2_data.mkdir(parents=True)
+            esra_dir.mkdir(parents=True)
+
+            # 1. Legacy customized joker-config.json only (no v2 primary) -> --repair must NOT shadow it
+            legacy_cfg = {"mode": "tactical", "allow_network_joker": False, "changed_scope_threshold": 2}
+            (esra_dir / "joker-config.json").write_text(json.dumps(legacy_cfg))
+            env = {"PATH": os.environ["PATH"], "HOME": str(home)}
+            repaired = subprocess.run(
+                ["/bin/sh", str(ADAPTER / "install.sh"), "--user", "--profile", "tactical", "--repair"],
+                env=env, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(0, repaired.returncode, repaired.stderr)
+            self.assertFalse((v2_data / "joker-config.json").exists())
+            self.assertEqual(legacy_cfg, json.loads((esra_dir / "joker-config.json").read_text()))
+
+            # Invoke installed Stop hook via stripped mcode env -> effective threshold=2 triggers pre_done_audit
+            installed_hooks = json.loads((user_minimax / "hooks.json").read_text())
+            post_cmd = installed_hooks["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
+            stop_cmd = installed_hooks["hooks"]["Stop"][0]["hooks"][0]["command"]
+            project = root / "proj"
+            project.mkdir()
+            mcode_env = _stripped_mcode_env(home, user_minimax, v2_data, project)
+            for fname in ("a.py", "b.py"):
+                _run_hook(
+                    post_cmd,
+                    {"hook_event_name": "PostToolUse", "session_id": "legacy-cfg-sess",
+                     "cwd": str(project), "tool_name": "edit", "tool_input": {"file_path": fname}},
+                    mcode_env, project,
+                )
+            _run_hook(
+                post_cmd,
+                {"hook_event_name": "PostToolUse", "session_id": "legacy-cfg-sess",
+                 "cwd": str(project), "check_passed": False, "error_class": "check"},
+                mcode_env, project,
+            )
+            stop_res = _run_hook(
+                stop_cmd,
+                {"hook_event_name": "Stop", "session_id": "legacy-cfg-sess", "cwd": str(project)},
+                mcode_env, project,
+            )
+            self.assertEqual(0, stop_res.returncode, stop_res.stderr)
+            self.assertIn("R1 Local", json.loads(stop_res.stdout)["systemMessage"])
+
+            # 2. Valid mixed hooks.json with enabled=false -> --repair preserves enabled=false (does not activate foreign hooks)
+            mixed_disabled = {
+                "enabled": False,
+                "hooks": {
+                    "PreToolUse": [{"matcher": "bash", "hooks": [{"type": "command", "name": "Foreign disabled", "command": "echo foreign", "timeout": 5}]}],
+                    "Stop": [{"hooks": [{"type": "command", "name": "ESRA stale", "command": "python3 /old/esra_hook.py --host minimax", "timeout": 8}]}],
+                },
+            }
+            (user_minimax / "hooks.json").write_text(json.dumps(mixed_disabled))
+            merged = subprocess.run(
+                ["/bin/sh", str(ADAPTER / "install.sh"), "--user", "--profile", "observational", "--repair"],
+                env=env, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(0, merged.returncode, merged.stderr)
+            merged_json = json.loads((user_minimax / "hooks.json").read_text())
+            self.assertFalse(merged_json["enabled"])
+            self.assertEqual("Foreign disabled", merged_json["hooks"]["PreToolUse"][0]["hooks"][0]["name"])
+            self.assertIn("enabled=false", merged.stderr)
+
+            # 3. Malformed mixed JSON containing ESRA marker -> --repair MUST fail closed without replacing
+            malformed_mixed = '{"enabled": true, "hooks": {"PreToolUse": [{"hooks": [{"command": "Foreign"}]}], "Stop": [{"command": "esra_hook.py"'
+            (user_minimax / "hooks.json").write_text(malformed_mixed)
+            failed = subprocess.run(
+                ["/bin/sh", str(ADAPTER / "install.sh"), "--user", "--repair"],
+                env=env, capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(0, failed.returncode)
+            self.assertEqual(malformed_mixed, (user_minimax / "hooks.json").read_text())
+
 
 if __name__ == "__main__":
     unittest.main()

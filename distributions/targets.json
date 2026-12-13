@@ -486,7 +486,7 @@
       "runtime_capability": "local",
       "required_manifest": "adapters/minimax-code/adapter.json",
       "external_publication_requirement": "none",
-      "verification_status": "official-docs; package-contract-tested; live-integration-pending",
+      "verification_status": "live-verified on mcode 0.8.8 (fresh install, --repair, observational & tactical PTC/bash hooks, privacy & 0700/0600)",
       "sources": [
         "https://platform.minimax.io/docs/guides/minimax-code"
       ],

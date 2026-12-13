@@ -233,6 +233,7 @@ def commands(host: str, cli: str, plugin: Path, *, install: bool, source: str | 
                 [cli, "plugin", "uninstall", "esra-agents"]]
     if host == "minimax-code" and install:
         return [["/bin/sh", str(plugin / "adapters/minimax-code/install.sh"), "--user"],
+                ["/bin/sh", str(plugin / "adapters/minimax-code/install.sh"), "--user", "--profile", "tactical", "--repair"],
                 [cli, "--version"]]
     return []
 

@@ -28,6 +28,11 @@ DEFAULT_SCOPE_THRESHOLD = 4
 UI_SUFFIXES = {".css", ".scss", ".sass", ".html", ".jsx", ".tsx", ".svelte", ".vue", ".swift", ".xaml"}
 EDIT_TOOLS = {"edit", "write", "multiedit", "apply_patch", "replace", "writefile", "replace_file_content"}
 READ_TOOLS = {"read", "grep", "glob", "search", "read_file", "view_file", "grep_search", "web_search"}
+EXPLORE_TOOLS = READ_TOOLS | {"ls", "find", "list_dir", "bash", "run_code"}
+VOLATILE_RESULT_KEYS = frozenset({
+    "timing", "task_id", "child_tool_call_id", "parent_tool_call_id",
+    "rawOutputPath", "fullOutputPath", "commandTimerStartedAt", "commandDeadlineAt",
+})
 ERROR_CLASSES = {"assertion", "build", "check", "compile", "io", "lint", "runtime", "test", "timeout", "type", "validation"}
 ANOMALIES = {"artifact-mismatch", "environment-mismatch", "geometry-mismatch", "state-mismatch", "unexpected-output"}
 FRAMES = {
@@ -91,6 +96,208 @@ def _error_class(value: object) -> str:
     return value if isinstance(value, str) and value in ERROR_CLASSES else "other"
 
 
+def _int_value(value: object) -> int | None:
+    return value if type(value) is int else None
+
+
+def _parse_json_dict(raw: object) -> dict:
+    if not isinstance(raw, str):
+        return {}
+    stripped = raw.strip()
+    if not stripped:
+        return {}
+    candidates = [stripped]
+    last_newline = stripped.rfind("\n{")
+    if last_newline != -1:
+        candidates.append(stripped[last_newline + 1:])
+    for candidate in candidates:
+        if candidate.startswith("{") and candidate.endswith("}"):
+            try:
+                parsed = json.loads(candidate)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(parsed, dict):
+                return parsed
+    return {}
+
+
+def _content_text(result_fields: dict) -> str:
+    content = result_fields.get("content")
+    if not isinstance(content, list):
+        return ""
+    parts = [item["text"] for item in content
+             if isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str)]
+    return "\n".join(parts)
+
+
+def _strip_volatile(value: object) -> object:
+    if isinstance(value, dict):
+        return {k: _strip_volatile(v) for k, v in value.items() if k not in VOLATILE_RESULT_KEYS}
+    if isinstance(value, list):
+        return [_strip_volatile(item) for item in value]
+    return value
+
+
+def _extract_result_signals(tool: str, result: object, event: dict, state: dict) -> dict:
+    """Extract failure, error digest input, PTC wrapper state, and exploration output."""
+    is_mcode_exec = state.get("host") == "minimax" and tool in {"bash", "run_code"}
+    is_run_code = state.get("host") == "minimax" and tool == "run_code"
+    raw_text = result if (is_mcode_exec and isinstance(result, str)) else ""
+    result_fields = result if isinstance(result, dict) else (_parse_json_dict(raw_text) if is_run_code else {})
+    content_text = _content_text(result_fields) if is_mcode_exec else ""
+    # Only run_code wraps a JSON {out, code} return envelope; bash stdout is arbitrary command output.
+    embedded = _parse_json_dict(content_text) if is_run_code else {}
+    details = result_fields.get("details") if (is_mcode_exec and isinstance(result_fields.get("details"), dict)) else {}
+    execution = details.get("execution") if isinstance(details.get("execution"), dict) else {}
+    proc_out = details.get("processOutput") if isinstance(details.get("processOutput"), dict) else {}
+    ptc = details.get("ptc") if (is_run_code and isinstance(details.get("ptc"), dict)) else {}
+    retained_facts = ptc.get("retained_facts") if isinstance(ptc.get("retained_facts"), list) else []
+
+    child_calls = ptc.get("child_calls") if isinstance(ptc.get("child_calls"), list) else []
+    child_ids = [item.get("child_tool_call_id") for item in child_calls
+                 if isinstance(item, dict) and isinstance(item.get("child_tool_call_id"), str)]
+    observed_children = {
+        cid for cid in child_ids if digest(("post_tool", cid)) in state["event_digests"]
+    }
+    all_children_observed = bool(child_ids) and len(observed_children) == len(child_ids)
+
+    observed_child_fail_codes: set[int] = set()
+    unobserved_child_fail_codes: list[int] = []
+    for fact in retained_facts:
+        if isinstance(fact, dict) and fact.get("kind") == "bash_exit":
+            fact_code = _int_value(fact.get("exit_code"))
+            if fact_code is not None and fact_code != 0:
+                cid = fact.get("child_tool_call_id")
+                if isinstance(cid, str) and cid in observed_children:
+                    observed_child_fail_codes.add(fact_code)
+                else:
+                    unobserved_child_fail_codes.append(fact_code)
+
+    if is_run_code:
+        outer_code_candidates = (
+            _int_value(result_fields.get("exit_code")),
+            _int_value(result_fields.get("exitCode")),
+            _int_value(result_fields.get("code")),
+            _int_value(embedded.get("code")),
+            _int_value(embedded.get("exit_code")),
+            _int_value(embedded.get("exitCode")),
+            _int_value(execution.get("exitCode")),
+            _int_value(execution.get("exit_code")),
+            _int_value(proc_out.get("exitCode")),
+            _int_value(proc_out.get("exit_code")),
+        )
+    elif is_mcode_exec:
+        outer_code_candidates = (
+            _int_value(result_fields.get("exit_code")),
+            _int_value(result_fields.get("exitCode")),
+            _int_value(execution.get("exitCode")),
+            _int_value(execution.get("exit_code")),
+            _int_value(proc_out.get("exitCode")),
+            _int_value(proc_out.get("exit_code")),
+        )
+    else:
+        outer_code_candidates = (_int_value(result_fields.get("exit_code")),)
+    outer_exit_code = next((code for code in outer_code_candidates if code is not None), None)
+    if unobserved_child_fail_codes and (outer_exit_code is None or outer_exit_code == 0):
+        exit_code: int | None = unobserved_child_fail_codes[0]
+    elif outer_exit_code is not None:
+        exit_code = outer_exit_code
+    elif observed_child_fail_codes:
+        exit_code = next(iter(observed_child_fail_codes))
+    else:
+        exit_code = None
+
+    error_hash = _hash(event.get("error_digest"))
+    check = event.get("check_passed")
+    explicit_error = (
+        event.get("error")
+        or result_fields.get("error")
+        or (embedded.get("error") if is_run_code else None)
+    )
+    error_text = next(
+        (text for text in (
+            event.get("error"),
+            result_fields.get("error"),
+            embedded.get("error") if is_run_code else None,
+            result_fields.get("stderr") if is_mcode_exec else None,
+            proc_out.get("stderr") if is_mcode_exec else None,
+            result_fields.get("out") if is_run_code else None,
+            embedded.get("out") if is_run_code else None,
+            execution.get("message") if is_mcode_exec else None,
+        ) if isinstance(text, str) and text.strip()),
+        None,
+    )
+    failed = bool(
+        event.get("failed")
+        or explicit_error
+        or error_hash is not None
+        or check is False
+        or result_fields.get("is_error") is True
+        or result_fields.get("isError") is True
+        or (is_mcode_exec and (details.get("is_error") is True or details.get("isError") is True
+                               or execution.get("status") == "failed" or details.get("status") == "failed"))
+        or result_fields.get("success") is False
+        or (exit_code is not None and exit_code != 0)
+    )
+    if failed and not error_text and is_mcode_exec:
+        fallback_text = proc_out.get("stdout") or content_text or raw_text
+        if isinstance(fallback_text, str) and fallback_text.strip():
+            error_text = fallback_text
+
+    # Only suppress a run_code wrapper when every child call was already observed
+    # and the wrapper introduces no independent failure or unobserved child exit.
+    independent_wrapper_failure = bool(
+        event.get("failed")
+        or explicit_error
+        or error_hash is not None
+        or check is False
+        or result_fields.get("is_error") is True
+        or result_fields.get("isError") is True
+        or details.get("is_error") is True
+        or details.get("isError") is True
+        or execution.get("status") == "failed"
+        or details.get("status") == "failed"
+        or result_fields.get("success") is False
+        or bool(unobserved_child_fail_codes)
+        or (outer_exit_code is not None and outer_exit_code != 0 and outer_exit_code not in observed_child_fail_codes)
+    )
+    ptc_echo_only = (
+        event["event"] == "post_tool"
+        and is_run_code
+        and all_children_observed
+        and not unobserved_child_fail_codes
+        and not independent_wrapper_failure
+    )
+
+    explore_payload: object = None
+    if tool in READ_TOOLS and not failed and result:
+        explore_payload = result
+    elif tool in {"ls", "find", "list_dir"} and not failed and result:
+        explore_payload = result
+    elif is_mcode_exec and not failed and result and not all_children_observed:
+        # Hash deterministic output only so timestamps/task IDs do not mask no-delta loops.
+        candidate = (embedded or (result_fields.get("out") if is_run_code else None)
+                     or proc_out.get("stdout") or content_text or _strip_volatile(result))
+        if isinstance(candidate, dict):
+            text_val = candidate.get("out") if set(candidate) <= {"out", "code"} else None
+            if isinstance(text_val, str) and not text_val.strip():
+                candidate = None
+        elif isinstance(candidate, str) and (not candidate.strip() or candidate.strip() == "(no output)"):
+            candidate = None
+        if candidate:
+            explore_payload = candidate
+
+    return {
+        "result_fields": result_fields,
+        "failed": failed,
+        "exit_code": exit_code,
+        "error_text": error_text,
+        "error_hash": error_hash,
+        "ptc_echo_only": ptc_echo_only,
+        "explore_payload": explore_payload,
+    }
+
+
 def _observe(state: dict, event: dict) -> dict:
     """Consume one tool or audit observation and return its applicable evidence."""
     tool = event.get("tool_name")
@@ -102,19 +309,20 @@ def _observe(state: dict, event: dict) -> dict:
     scope_hash = scope[0] if scope else None
     edit = event.get("edited") is True or tool in EDIT_TOOLS
     result = event.get("tool_result")
-    result_fields = result if isinstance(result, dict) else {}
-    error = event.get("error") or result_fields.get("error")
     check = event.get("check_passed")
     error_class = _error_class(event.get("error_class"))
-    error_hash = _hash(event.get("error_digest"))
-    exit_code = result_fields.get("exit_code")
-    failed = (event.get("failed") or bool(error) or error_hash is not None or check is False
-              or result_fields.get("is_error") is True or result_fields.get("isError") is True
-              or result_fields.get("success") is False
-              or type(exit_code) is int and exit_code != 0)
+    signals = _extract_result_signals(tool, result, event, state)
+    if signals["ptc_echo_only"]:
+        return {"scope_hash": scope_hash, "edit": edit, "error_class": error_class, "eligible": {}, "progress": False}
+
+    result_fields = signals["result_fields"]
+    failed = signals["failed"]
+    exit_code = signals["exit_code"]
+    error = signals["error_text"]
+    error_hash = signals["error_hash"]
     if failed and not error_hash:
         normalized = " ".join(error[:2048].casefold().split()) if isinstance(error, str) else ""
-        error_hash = digest((error_class, tool, normalized or (exit_code if type(exit_code) is int else None)))
+        error_hash = digest((error_class, tool, normalized or exit_code))
     previous_error = state["last_failure"]
 
     evidence = _hash(event.get("evidence_digest"))
@@ -170,8 +378,9 @@ def _observe(state: dict, event: dict) -> dict:
         state["ui_touched"] |= is_ui
     state["ui_touched"] |= event.get("ui_surface") is True
 
-    if tool in READ_TOOLS and not failed and result and not evidence:
-        bounded = json.dumps(result, sort_keys=True, ensure_ascii=True)[:8192]
+    explore_payload = signals["explore_payload"]
+    if explore_payload is not None and not evidence:
+        bounded = json.dumps(explore_payload, sort_keys=True, ensure_ascii=True)[:8192]
         evidence = digest((tool, scope_hash, bounded))
     new_investigation = evidence and evidence not in state["investigation_digests"]
     if new_investigation:
@@ -243,6 +452,8 @@ def _challenge(state: dict, kind: str, eligible: dict, observation: dict, event:
             decision["new_exclusion_zone"] = zone
     if state["joker_calls_used"] == MAX_JOKER_CALLS and decision["verdict"] == "MISS":
         decision = _escalate(state, decision)
+    if kind == "stall_breaker" and decision["verdict"] in {"MISS", "ESCALATE"}:
+        state["steps_without_delta"] = 0
     state["last_verdict"] = decision["verdict"]
     return decision
 
@@ -270,9 +481,30 @@ def _lock_nudge(state: dict, observation: dict) -> dict:
     return {**decision, "locked_zone": zone["zone_id"]}
 
 
-def _config(base: Path, override: Path | None) -> dict:
+def _minimax_fallback_config(base: Path) -> Path | None:
+    hooks_dir = os.environ.get("MINIMAX_HOOKS_DIR")
+    if hooks_dir:
+        candidate = Path(hooks_dir).expanduser() / "esra" / "joker-config.json"
+        return candidate if candidate.parent != base else None
+    default_root = Path.home() / ".minimax"
     try:
-        value = read_private_json(override or base / "joker-config.json", {})
+        resolved_base = Path(os.path.abspath(base))
+        resolved_root = Path(os.path.abspath(default_root))
+        if resolved_base.is_relative_to(resolved_root) and resolved_base != resolved_root / "esra":
+            return default_root / "esra" / "joker-config.json"
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def _config(base: Path, override: Path | None, host: str = "") -> dict:
+    primary = override or base / "joker-config.json"
+    try:
+        value = read_private_json(primary, None)
+        if value is None and override is None and host == "minimax":
+            fallback = _minimax_fallback_config(base)
+            if fallback is not None:
+                value = read_private_json(fallback, None)
     except (OSError, ValueError):
         return {}
     return value if isinstance(value, dict) else {}
@@ -344,7 +576,7 @@ def process_hook(host: str, payload: dict, base: Path, *, mode: str = "observati
         eligible = observation["eligible"]
         decision: dict = {}
         if not state["terminal"]:
-            config = _config(base, config_path) if name == "pre_stop" or eligible or manual else {}
+            config = _config(base, config_path, host) if name == "pre_stop" or eligible or manual else {}
             threshold = config.get("changed_scope_threshold", DEFAULT_SCOPE_THRESHOLD)
             if type(threshold) is not int or not 1 <= threshold <= MAX_SCOPES:
                 threshold = DEFAULT_SCOPE_THRESHOLD
@@ -370,6 +602,8 @@ def process_hook(host: str, payload: dict, base: Path, *, mode: str = "observati
             elif not decision and (audit or reactive) and eligible:
                 kind = "pre_done_audit" if audit else "stall_breaker"
                 decision = _escalate(state, _decision(kind, 3, "ESCALATE", next(iter(eligible))))
+                if kind == "stall_breaker":
+                    state["steps_without_delta"] = 0
                 state["last_verdict"] = decision["verdict"]
         store.save(key, state)
         if decision and decision["kind"] != "lock_nudge":

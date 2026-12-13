@@ -17,5 +17,5 @@
   },
   "max_hook_timeout_sec": 10,
   "default_hook_timeout_sec": 8,
-  "env_allowlist_notes": "mcode executes hooks under /bin/sh with a fixed environment allowlist (PATH, HOME, MINIMAX_HOOKS_DIR, MINIMAX_HOOKS_DATA, MINIMAX_PROJECT_DIR); persistent tactical configuration must live in $MINIMAX_HOOKS_DATA/joker-config.json (~/.minimax/esra/joker-config.json) rather than inherited shell environment variables."
+  "env_allowlist_notes": "mcode executes hooks under /bin/sh with a fixed environment allowlist (PATH, HOME, MINIMAX_HOOKS_DIR, MINIMAX_HOOKS_DATA, MINIMAX_PROJECT_DIR); mcode v2 user hooks set MINIMAX_HOOKS_DATA to ~/.minimax/v2/hook-data/user. Persistent tactical configuration lives in $MINIMAX_HOOKS_DATA/joker-config.json (with fallback to $MINIMAX_HOOKS_DIR/esra/joker-config.json) rather than inherited shell environment variables."
 }

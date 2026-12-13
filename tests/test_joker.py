@@ -125,8 +125,17 @@ class JokerTests(unittest.TestCase):
     def test_no_delta_and_edit_oscillation(self):
         self.assertEqual({}, self.hook())
         self.assertEqual({}, self.hook())
-        self.assertEqual("MISS", self.hook()["verdict"])
-        self.assertEqual(3, self.state()["steps_without_delta"])
+        beat1 = self.hook()
+        self.assertEqual("MISS", beat1["verdict"])
+        self.assertEqual(0, self.state()["steps_without_delta"])
+        # Next two idle steps must stay silent (no back-to-back Beat 2 burn).
+        self.assertEqual({}, self.hook())
+        self.assertEqual(1, self.state()["steps_without_delta"])
+        self.assertEqual({}, self.hook())
+        self.assertEqual(2, self.state()["steps_without_delta"])
+        beat2 = self.hook()
+        self.assertEqual("ESCALATE", beat2["verdict"])
+        self.assertEqual(0, self.state()["steps_without_delta"])
         self.path.unlink()
         self.hook(**ERROR)
         for scope in ("src/a.py", "src/b.py"):
@@ -370,6 +379,224 @@ class JokerTests(unittest.TestCase):
         os.utime(self.path, (expired, expired))
         self.hook("session_start", session_id="new-root")
         self.assertFalse(self.path.exists())
+
+    def test_mcode_code_out_failures_ptc_exploration_and_config_fallback(self):
+        # 1. Standalone run_code {"out": "...", "code": 1} populates recent_error_digests + last_failure
+        fail_a = {"tool_name": "run_code", "tool_response": {"out": "AssertionError: -1 != 5", "code": 1}}
+        self.assertEqual({}, self.hook(**fail_a))
+        state = self.state()
+        self.assertEqual(1, state["consecutive_failures"])
+        self.assertIsNotNone(state["last_failure"])
+        self.assertEqual(1, len(state["recent_error_digests"]))
+        self.assertNotIn("AssertionError", self.path.read_text())
+
+        # Second identical run_code failure triggers R1 Local without burning Beat 2
+        beat1 = self.hook(**fail_a)
+        self.assertEqual(("MISS", 1), (beat1["verdict"], beat1["round"]))
+        self.assertEqual(1, self.state()["joker_calls_used"])
+
+        # 2. Healthy PTC / bash exploration with novel output resets steps_without_delta; identical repeats trigger no-delta
+        self.path.unlink()
+        for idx in range(5):
+            resp = {
+                "content": [{"type": "text", "text": f"file_{idx}.py\nline {idx}"}],
+                "details": {
+                    "execution": {"status": "succeeded", "exitCode": 0},
+                    "timing": {"commandTimerStartedAt": 1000 + idx},
+                    "task_id": f"bg_{idx}",
+                },
+            }
+            self.assertEqual({}, self.hook(tool_name="bash", tool_response=resp))
+            # PTC parent wrapper referencing already-observed child must not double-count steps
+            child_id = f"child-{idx}"
+            self.assertEqual({}, self.hook(
+                tool_name="bash",
+                event_id=child_id,
+                tool_response={"content": [{"type": "text", "text": f"read {idx}"}],
+                               "details": {"execution": {"status": "succeeded", "exitCode": 0}}},
+            ))
+            self.assertEqual({}, self.hook(
+                tool_name="run_code",
+                event_id=f"parent-{idx}",
+                tool_response={
+                    "content": [{"type": "text", "text": json.dumps({"out": f"read {idx}"})}],
+                    "details": {"ptc": {"version": 1, "child_calls": [{"child_tool_call_id": child_id}]}},
+                },
+            ))
+        self.assertEqual(0, self.state()["steps_without_delta"])
+        self.assertEqual(0, self.state()["joker_calls_used"])
+
+        # Repeating identical bash output (despite different volatile timing/task_id):
+        # first call records novel evidence; 3 subsequent identical repeats trigger no-delta
+        for idx in range(4):
+            same_resp = {
+                "content": [{"type": "text", "text": "identical output"}],
+                "details": {
+                    "execution": {"status": "succeeded", "exitCode": 0},
+                    "timing": {"commandTimerStartedAt": 9000 + idx},
+                    "task_id": f"bg_repeat_{idx}",
+                },
+            }
+            out = self.hook(tool_name="bash", tool_response=same_resp)
+            if idx < 3:
+                self.assertEqual({}, out)
+            else:
+                self.assertEqual("MISS", out["verdict"])
+                self.assertEqual(0, self.state()["steps_without_delta"])
+
+        # 3. Config fallback from MINIMAX_HOOKS_DATA to MINIMAX_HOOKS_DIR/esra/joker-config.json
+        self.path.unlink()
+        hooks_dir = self.root / "minimax-home"
+        v2_data = hooks_dir / "v2" / "hook-data" / "user"
+        esra_dir = hooks_dir / "esra"
+        v2_data.mkdir(parents=True)
+        esra_dir.mkdir(parents=True)
+        (esra_dir / "joker-config.json").write_text('{"changed_scope_threshold": 2}')
+        with patch.dict(os.environ, {"MINIMAX_HOOKS_DIR": str(hooks_dir)}):
+            joker.process_hook("minimax", {"session_id": SESSION, "event": "post_tool", "edited": True, "scope": "a.py"}, v2_data, mode="tactical")
+            joker.process_hook("minimax", {"session_id": SESSION, "event": "post_tool", "edited": True, "scope": "b.py"}, v2_data, mode="tactical")
+            audit = joker.process_hook("minimax", {"session_id": SESSION, "event": "pre_stop"}, v2_data, mode="tactical")
+            self.assertEqual("pre_done_audit", audit["kind"])
+            self.assertEqual("PASS", audit["verdict"])
+
+    def test_ptc_partial_child_delivery_outer_zero_masking_and_independent_failure(self):
+        # 1. Partial child delivery: child #1 observed, child #2 unobserved (failed) -> must NOT drop wrapper
+        self.hook(tool_name="bash", event_id="child-obs-1", tool_response={"content": [{"type": "text", "text": "ok"}], "details": {"execution": {"exitCode": 0}}})
+        self.hook(
+            tool_name="run_code",
+            event_id="parent-partial",
+            tool_response={
+                "content": [{"type": "text", "text": json.dumps({"out": "caught child 2 error", "code": 0})}],
+                "details": {
+                    "ptc": {
+                        "version": 1,
+                        "child_calls": [
+                            {"child_tool_call_id": "child-obs-1"},
+                            {"child_tool_call_id": "child-unobs-2"},
+                        ],
+                        "retained_facts": [
+                            {"kind": "bash_exit", "child_tool_call_id": "child-unobs-2", "exit_code": 2}
+                        ],
+                    }
+                },
+            },
+        )
+        state = self.state()
+        self.assertEqual(1, state["consecutive_failures"])
+        self.assertIsNotNone(state["last_failure"])
+        self.assertEqual(1, len(state["recent_error_digests"]))
+
+        # 2. Observed child failed with exit_code=1, AND outer run_code fails independently -> NOT suppressed
+        self.path.unlink()
+        self.hook(
+            tool_name="bash",
+            event_id="child-fail-obs",
+            tool_response={
+                "content": [{"type": "text", "text": "child fail"}],
+                "details": {"is_error": True, "execution": {"status": "failed", "exitCode": 1}},
+            },
+        )
+        first_fail = self.state()["last_failure"]
+        self.hook(
+            tool_name="run_code",
+            event_id="parent-indep-fail",
+            tool_response={
+                "content": [{"type": "text", "text": json.dumps({"out": "post-process error", "code": 7, "error": "TypeError"})}],
+                "details": {
+                    "ptc": {
+                        "version": 1,
+                        "child_calls": [{"child_tool_call_id": "child-fail-obs"}],
+                        "retained_facts": [{"kind": "bash_exit", "child_tool_call_id": "child-fail-obs", "exit_code": 1}],
+                    }
+                },
+            },
+        )
+        after = self.state()
+        self.assertNotEqual(first_fail, after["last_failure"])
+        self.assertEqual(2, len(after["recent_error_digests"]))
+
+        # 3. Observed child failed (exit_code=1) and outer run_code has independent details.execution.exitCode=7
+        #    with no status="failed", no explicit error, and no outer code -> MUST NOT be suppressed
+        self.path.unlink()
+        self.hook(
+            tool_name="bash",
+            event_id="child-fail-obs-2",
+            tool_response={
+                "content": [{"type": "text", "text": "child fail"}],
+                "details": {"is_error": True, "execution": {"status": "failed", "exitCode": 1}},
+            },
+        )
+        obs_fail = self.state()["last_failure"]
+        self.hook(
+            tool_name="run_code",
+            event_id="parent-exec-exit7",
+            tool_response={
+                "content": [{"type": "text", "text": "wrapper failed in execution"}],
+                "details": {
+                    "execution": {"exitCode": 7},
+                    "ptc": {
+                        "version": 1,
+                        "child_calls": [{"child_tool_call_id": "child-fail-obs-2"}],
+                        "retained_facts": [{"kind": "bash_exit", "child_tool_call_id": "child-fail-obs-2", "exit_code": 1}],
+                    },
+                },
+            },
+        )
+        after_exec = self.state()
+        self.assertNotEqual(obs_fail, after_exec["last_failure"])
+        self.assertEqual(2, len(after_exec["recent_error_digests"]))
+
+    def test_cross_host_read_json_content_is_not_treated_as_failure(self):
+        for host in ("minimax", "openai", "hermes"):
+            for payload in (
+                '{"code": 404, "error": "example"}',
+                {"content": [{"type": "text", "text": '{"code": 404, "error": "example"}'}]},
+            ):
+                with self.subTest(host=host, payload=type(payload).__name__):
+                    base = self.root / f"host-{host}-{type(payload).__name__}"
+                    decision = joker.process_hook(
+                        host,
+                        {
+                            "session_id": SESSION,
+                            "event": "post_tool",
+                            "tool_name": "Read",
+                            "scope": "docs/sample.json",
+                            "tool_response": payload,
+                        },
+                        base,
+                        mode="tactical",
+                    )
+                    self.assertEqual({}, decision)
+                    state_path = base / "joker" / (digest((host, SESSION)) + ".json")
+                    state = json.loads(state_path.read_text())
+                    self.assertEqual(0, state["consecutive_failures"])
+                    self.assertIsNone(state["last_failure"])
+                    self.assertEqual(0, state["steps_without_delta"])
+                    self.assertEqual(1, len(state["investigation_digests"]))
+
+        # Successful mcode bash reading JSON stdout (e.g., cat sample.json) must not decode stdout as {out, code}
+        bash_base = self.root / "minimax-bash-cat-json"
+        bash_decision = joker.process_hook(
+            "minimax",
+            {
+                "session_id": SESSION,
+                "event": "post_tool",
+                "tool_name": "bash",
+                "tool_input": {"command": "cat sample.json"},
+                "tool_response": {
+                    "content": [{"type": "text", "text": '{"code":404,"error":"example"}'}],
+                    "details": {"execution": {"status": "succeeded", "exitCode": 0}},
+                },
+            },
+            bash_base,
+            mode="tactical",
+        )
+        self.assertEqual({}, bash_decision)
+        bash_state = json.loads((bash_base / "joker" / (digest(("minimax", SESSION)) + ".json")).read_text())
+        self.assertEqual(0, bash_state["consecutive_failures"])
+        self.assertIsNone(bash_state["last_failure"])
+        self.assertEqual(0, bash_state["steps_without_delta"])
+        self.assertEqual(1, len(bash_state["investigation_digests"]))
 
 
 if __name__ == "__main__":
