@@ -515,6 +515,37 @@ class JokerTests(unittest.TestCase):
         self.assertNotEqual(first_fail, after["last_failure"])
         self.assertEqual(2, len(after["recent_error_digests"]))
 
+        # 3. Observed child failed (exit_code=1) and outer run_code has independent details.execution.exitCode=7
+        #    with no status="failed", no explicit error, and no outer code -> MUST NOT be suppressed
+        self.path.unlink()
+        self.hook(
+            tool_name="bash",
+            event_id="child-fail-obs-2",
+            tool_response={
+                "content": [{"type": "text", "text": "child fail"}],
+                "details": {"is_error": True, "execution": {"status": "failed", "exitCode": 1}},
+            },
+        )
+        obs_fail = self.state()["last_failure"]
+        self.hook(
+            tool_name="run_code",
+            event_id="parent-exec-exit7",
+            tool_response={
+                "content": [{"type": "text", "text": "wrapper failed in execution"}],
+                "details": {
+                    "execution": {"exitCode": 7},
+                    "ptc": {
+                        "version": 1,
+                        "child_calls": [{"child_tool_call_id": "child-fail-obs-2"}],
+                        "retained_facts": [{"kind": "bash_exit", "child_tool_call_id": "child-fail-obs-2", "exit_code": 1}],
+                    },
+                },
+            },
+        )
+        after_exec = self.state()
+        self.assertNotEqual(obs_fail, after_exec["last_failure"])
+        self.assertEqual(2, len(after_exec["recent_error_digests"]))
+
     def test_cross_host_read_json_content_is_not_treated_as_failure(self):
         for host in ("minimax", "openai", "hermes"):
             for payload in (
@@ -542,6 +573,30 @@ class JokerTests(unittest.TestCase):
                     self.assertIsNone(state["last_failure"])
                     self.assertEqual(0, state["steps_without_delta"])
                     self.assertEqual(1, len(state["investigation_digests"]))
+
+        # Successful mcode bash reading JSON stdout (e.g., cat sample.json) must not decode stdout as {out, code}
+        bash_base = self.root / "minimax-bash-cat-json"
+        bash_decision = joker.process_hook(
+            "minimax",
+            {
+                "session_id": SESSION,
+                "event": "post_tool",
+                "tool_name": "bash",
+                "tool_input": {"command": "cat sample.json"},
+                "tool_response": {
+                    "content": [{"type": "text", "text": '{"code":404,"error":"example"}'}],
+                    "details": {"execution": {"status": "succeeded", "exitCode": 0}},
+                },
+            },
+            bash_base,
+            mode="tactical",
+        )
+        self.assertEqual({}, bash_decision)
+        bash_state = json.loads((bash_base / "joker" / (digest(("minimax", SESSION)) + ".json")).read_text())
+        self.assertEqual(0, bash_state["consecutive_failures"])
+        self.assertIsNone(bash_state["last_failure"])
+        self.assertEqual(0, bash_state["steps_without_delta"])
+        self.assertEqual(1, len(bash_state["investigation_digests"]))
 
 
 if __name__ == "__main__":
