@@ -31,7 +31,7 @@ from scripts.validate_distributions import validate
 
 HOSTS = {"codex": "openai", "claude": "claude", "grok": "claude",
          "hermes": "hermes", "openclaw": "openclaw", "antigravity": "antigravity",
-         "minimax-code": "minimax-code", "opencode": "opencode"}
+         "minimax-code": "minimax-code", "opencode": "opencode", "cline": "cline"}
 
 
 def profile_env(profile: Path) -> dict[str, str]:
@@ -42,12 +42,13 @@ def profile_env(profile: Path) -> dict[str, str]:
                 "HERMES_HOME": str(profile / ".hermes"), "OPENCLAW_STATE_DIR": str(profile / ".openclaw"),
                 "OPENCLAW_CONFIG_PATH": str(profile / ".openclaw/openclaw.json"),
                 "OPENCODE_CONFIG_HOME": str(profile / ".config/opencode"),
+                "CLINE_DIR": str(profile / ".cline"),
                 "XDG_CONFIG_HOME": str(profile / ".config"), "XDG_CACHE_HOME": str(profile / ".cache"),
                 "XDG_DATA_HOME": str(profile / ".local/share"), "XDG_STATE_HOME": str(profile / ".local/state"),
                 "PYTHONDONTWRITEBYTECODE": "1", "GIT_TERMINAL_PROMPT": "0",
                 "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull})
     for name in (".codex", ".claude", ".hermes", ".openclaw", ".grok", ".minimax", ".minimax-code",
-                 ".config", ".config/opencode", ".cache", ".local/share", ".local/state"):
+                 ".cline", ".config", ".config/opencode", ".cache", ".local/share", ".local/state"):
         (profile / name).mkdir(parents=True, exist_ok=True)
     return env
 
@@ -248,6 +249,12 @@ def commands(host: str, cli: str, plugin: Path, *, install: bool, source: str | 
     if host == "opencode" and install:
         return [["/bin/sh", str(plugin / "adapters/opencode/install.sh"), "--user"],
                 ["/bin/sh", str(plugin / "adapters/opencode/install.sh"), "--user", "--profile", "tactical", "--repair"],
+                [cli, "--version"]]
+    if host == "cline" and install:
+        return [["/bin/sh", str(plugin / "adapters/cline/install.sh"), "--user"],
+                ["/bin/sh", str(plugin / "adapters/cline/install.sh"), "--user", "--profile", "tactical", "--repair"],
+                [cli, "config", "hooks", "--json"],
+                [cli, "config", "skills", "--json"],
                 [cli, "--version"]]
     return []
 

@@ -602,6 +602,26 @@ sh adapters/opencode/install.sh --user --profile tactical --repair
 - OpenCode v2 discovers ESRA skills via `ctx.skill.transform` (`draft.add`) and invokes lifecycle hooks (`session.execution.started`, `session.prompt`, `tool.execute.before`, `tool.execute.after`, `session.execution.succeeded`, `session.execution.failed`). In `tactical` mode, `tool.execute.after` appends same-turn Blind-Spot challenges directly to `arg.result.content`, and `session.prompt` delivers deferred `tool.execute.before` / error-without-content notices at the next prompt boundary (best-effort; not guaranteed same-turn after a tool error). OpenCode v2 exposes no pre-stop / pre-done audit hook, so pre-stop completion audits are unsupported on OpenCode.
 - `--data-dir` must stay disjoint from OpenCode's managed ESRA paths (`plugin/`, `esra-runtime/`, `skills/`); overlapping paths fail closed to prevent `--repair` pruning from touching user data.
 
+## Cline (`cline` CLI v3+ / IDE)
+
+From a checked-out repository or extracted `esra-agents-cline.zip`:
+
+```bash
+# Observational install (user scope; logs allowlisted lifecycle events only)
+sh adapters/cline/install.sh --user --profile observational
+
+# Project-local install with opt-in Tactical Joker
+sh adapters/cline/install.sh --project /path/to/repo --profile tactical
+
+# Idempotent repair / upgrade / profile switch (preserves joker-config.json, state, custom skills, and non-ESRA hooks)
+sh adapters/cline/install.sh --user --profile tactical --repair
+```
+
+- `--user` installs extensionless executable hook scripts (`TaskStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `TaskComplete`, `TaskError`, `TaskCancel`, `SessionShutdown`) under `$CLINE_DIR/hooks/` (default `~/.cline/hooks/`), `$CLINE_DIR/esra-runtime/`, and `$CLINE_DIR/skills/esra-*`, and binds `$CLINE_DIR/esra` (or `--data-dir`) in `esra-runtime/esra-profile.json`.
+- `--project <dir>` installs `<dir>/.cline/hooks/*`, `<dir>/.cline/esra-runtime/`, and `<dir>/.cline/skills/esra-*`, binding `<dir>/.cline/esra` into `esra-runtime/esra-profile.json`.
+- In `tactical` mode, `PreToolUse` and `PostToolUse` run blocking and return `{"cancel": false, "contextModification": "..."}` so Cline injects `<hook_context>` into the next model turn. `TaskStart`, `UserPromptSubmit`, `TaskComplete`, `TaskError`, `TaskCancel`, and `SessionShutdown` run fire-and-forget; Cline file hooks expose no non-destructive pre-stop completion audit hook (`cancel: true` aborts the run).
+- `--repair` preserves foreign hooks (`hooks/` entries lacking `# ESRA-AGENTS-CLINE-HOOK` fail closed rather than being overwritten) and rejects overlapping `--data-dir` targets before mutating disk.
+
 ## Generic Agent Skills consumers
 
 Copy individual canonical `skills/<name>/` folders or use the portable bundle
@@ -662,5 +682,6 @@ secrets or raw session identifiers are persisted.
 | Google / Antigravity CLI / IDE / 2.0 custom | local-path, release-zip | manual-replace / manual-replace | native | local | isolated agy plugin lifecycle and repair; live agy 1.5.30 observational and tactical hooks verified |
 | MiniMax / MiniMax Code (mcode) CLI | local-path, release-zip, git | manual-replace / manual-replace | native | local | live-verified on mcode 0.8.8 (fresh install, --repair, observational & tactical PTC/bash hooks, privacy & 0700/0600) |
 | OpenCode / OpenCode v2 CLI | local-path, release-zip, git | manual-replace / manual-replace | native | local | inline stall-breaker (tool.execute.after), session.prompt notices, observational lifecycle, and --repair verified on opencode v2.4.2; pre-stop audit unsupported in v2 plugin API |
+| Cline / Cline CLI / IDE | local-path, release-zip, git | manual-replace / manual-replace | native | local | live-verified on cline 3.0.76 (fresh install, --repair, observational & tactical PreToolUse/PostToolUse <hook_context> injection, privacy & 0700/0600); pre-stop audit unsupported in file hooks |
 | Agent Skills / Generic consumers | manual-upload, local-path, git | manual-replace / manual-replace | none | none | official-docs; package-contract-tested; live-integration-pending |
 <!-- distribution-matrix:end -->

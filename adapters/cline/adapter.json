@@ -1,0 +1,38 @@
+{
+  "host": "cline",
+  "surface": "Cline CLI / IDE",
+  "default_home": "~/.cline",
+  "minimum_host_version": "3.0.0",
+  "native_lifecycle_hook": true,
+  "events": [
+    "TaskStart",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+    "TaskComplete",
+    "TaskError",
+    "TaskCancel",
+    "SessionShutdown"
+  ],
+  "profiles": {
+    "observational": "observational",
+    "tactical": "tactical"
+  },
+  "default_hook_timeout_sec": 8,
+  "hook_capabilities": {
+    "blocking_tool_hooks": [
+      "PreToolUse",
+      "PostToolUse"
+    ],
+    "async_lifecycle_hooks": [
+      "TaskStart",
+      "UserPromptSubmit",
+      "TaskComplete",
+      "TaskError",
+      "TaskCancel",
+      "SessionShutdown"
+    ],
+    "pre_stop_audit_supported": false,
+    "notes": "Cline executes extensionless hook scripts under $CLINE_DIR/hooks/ (default ~/.cline/hooks/) or <project>/.cline/hooks/. PreToolUse and PostToolUse execute blocking and inject same-run <hook_context> blocks via contextModification when cancel is false. TaskStart, UserPromptSubmit, TaskComplete, TaskError, TaskCancel, and SessionShutdown are fire-and-forget post/lifecycle hooks; Cline exposes no non-destructive pre-stop completion audit hook (returning cancel=true aborts the run cleanly rather than continuing)."
+  }
+}

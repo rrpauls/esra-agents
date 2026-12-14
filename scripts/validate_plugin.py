@@ -110,6 +110,14 @@ def validate() -> list[str]:
         errors.append("OpenCode joker-config.example.json must default allow_network_joker=false and max_joker_calls=2")
     if not (ROOT / "adapters/opencode/plugin.js").is_file():
         errors.append("missing OpenCode plugin entrypoint: adapters/opencode/plugin.js")
+    cline_adapter = read("adapters/cline/adapter.json")
+    if cline_adapter.get("host") != "cline" or cline_adapter.get("native_lifecycle_hook") is not True:
+        errors.append("Cline adapter must declare host=cline and native_lifecycle_hook=true")
+    cline_joker_example = read("adapters/cline/joker-config.example.json")
+    if cline_joker_example.get("allow_network_joker") is not False or cline_joker_example.get("max_joker_calls") != 2:
+        errors.append("Cline joker-config.example.json must default allow_network_joker=false and max_joker_calls=2")
+    if not (ROOT / "adapters/cline/install.sh").is_file():
+        errors.append("missing Cline installer: adapters/cline/install.sh")
     # Root-level hook and manifest files are the single canonical source for Antigravity and Claude Code.
     for path, label in (("hooks.json", "Antigravity"), ("hooks/hooks.json", "Claude Code"), (".claude-plugin/plugin.json", "Claude Code")):
         if not (ROOT / path).is_file():

@@ -200,6 +200,13 @@ def validate_package(name: str, archive: ZipFile) -> list[str]:
         installer = archive.getinfo(f"{root}/adapters/opencode/install.sh")
         if not ((installer.external_attr >> 16) & 0o111):
             errors.append(f"{name}: adapters/opencode/install.sh must be executable")
+    if name == "esra-agents-cline.zip":
+        for meta_file in ("adapters/cline/adapter.json", "adapters/cline/joker-config.example.json"):
+            if not isinstance(json.loads(read(meta_file)), dict):
+                errors.append(f"{name}: {meta_file} must be a JSON object")
+        installer = archive.getinfo(f"{root}/adapters/cline/install.sh")
+        if not ((installer.external_attr >> 16) & 0o111):
+            errors.append(f"{name}: adapters/cline/install.sh must be executable")
     if spec["kind"] == "web":
         allowed = {"plugin.json", ".codex-plugin/plugin.json", "VERSION", "LICENSE", "NOTICE", "INSTALL.md"}
         if any(p[len(root)+1:] not in allowed and not p[len(root)+1:].startswith("skills/") for p in names):

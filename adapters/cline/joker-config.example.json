@@ -1,0 +1,5 @@
+{
+  "allow_network_joker": false,
+  "max_joker_calls": 2,
+  "changed_scope_threshold": 4
+}

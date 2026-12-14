@@ -50,7 +50,7 @@ class JokerTests(unittest.TestCase):
         )
 
     def test_registry_and_canonical_names(self):
-        self.assertEqual(("openai", "claude", "grok", "hermes", "openclaw", "antigravity", "minimax", "opencode"), tuple(HOSTS))
+        self.assertEqual(("openai", "claude", "grok", "hermes", "openclaw", "antigravity", "minimax", "opencode", "cline"), tuple(HOSTS))
         for host, field, original, canonical in (
             ("openai", "hook_event_name", "UserPromptSubmit", "user_prompt"),
             ("claude", "hook_event_name", "PreToolUse", "pre_tool"),
@@ -62,6 +62,12 @@ class JokerTests(unittest.TestCase):
             ("minimax", "hookEventName", "Stop", "pre_stop"),
             ("opencode", "hook_event_name", "tool.execute.after", "post_tool"),
             ("opencode", "hook_event_name", "session.prompt", "user_prompt"),
+            ("cline", "hookName", "agent_start", "session_start"),
+            ("cline", "hookName", "prompt_submit", "user_prompt"),
+            ("cline", "hookName", "tool_call", "pre_tool"),
+            ("cline", "hookName", "tool_result", "post_tool"),
+            ("cline", "hookName", "agent_end", "session_end"),
+            ("cline", "hookName", "session_shutdown", "session_end"),
             ("minimax", "hookEventName", "SessionEnd", "session_end"),
         ):
             with self.subTest(host=host, original=original):
@@ -945,6 +951,113 @@ class JokerTests(unittest.TestCase):
         prompt_out = joker.format_host_output("opencode", "user_prompt", prompt_dec)
         self.assertIn("R1 Local", prompt_out["prompt_append"])
         self.assertEqual({}, joker.process_hook("opencode", {"hook_event_name": "session.prompt", "sessionID": sess2}, base, mode="tactical"))
+
+    def test_cline_tool_errors_and_context_modification(self):
+        cline_task = "conv_cline_test_1"
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            config_path = base / "joker-config.json"
+            config_path.write_text(json.dumps({"allow_network_joker": False, "max_joker_calls": 2}))
+            prime = joker.process_hook(
+                "cline",
+                {"hookName": "agent_start", "taskId": cline_task, "workspaceRoots": [directory]},
+                base, mode="tactical", config_path=config_path,
+            )
+            self.assertEqual({"kind": "prime"}, prime)
+            self.assertEqual({}, joker.format_host_output("cline", "session_start", prime))
+            # run_commands non-zero exit with postToolUse.success == True (real Cline 3.0.76 envelope)
+            res1 = joker.process_hook(
+                "cline",
+                {
+                    "hookName": "tool_result",
+                    "taskId": cline_task,
+                    "workspaceRoots": [directory],
+                    "tool_result": {
+                        "id": "call_cline_1",
+                        "name": "run_commands",
+                        "input": {"commands": ["pytest -q"]},
+                        "output": [{
+                            "query": "pytest -q",
+                            "result": "[Command exited with code 1]",
+                            "error": "Command exited with code 1",
+                            "success": False,
+                        }],
+                        "durationMs": 51,
+                    },
+                    "postToolUse": {"toolName": "run_commands", "success": True, "executionTimeMs": 51},
+                },
+                base, mode="tactical", config_path=config_path,
+            )
+            self.assertEqual({}, res1)
+            res2 = joker.process_hook(
+                "cline",
+                {
+                    "hookName": "tool_result",
+                    "taskId": cline_task,
+                    "workspaceRoots": [directory],
+                    "tool_result": {
+                        "id": "call_cline_2",
+                        "name": "run_commands",
+                        "input": {"commands": ["pytest -q"]},
+                        "output": [{
+                            "query": "pytest -q",
+                            "result": "[Command exited with code 1]",
+                            "error": "Command exited with code 1",
+                            "success": False,
+                        }],
+                        "durationMs": 52,
+                    },
+                    "postToolUse": {"toolName": "run_commands", "success": True, "executionTimeMs": 52},
+                },
+                base, mode="tactical", config_path=config_path,
+            )
+            self.assertEqual("stall_breaker", res2["kind"])
+            out2 = joker.format_host_output("cline", "post_tool", res2)
+            self.assertEqual(False, out2["cancel"])
+            self.assertIn("R1 Local", out2["contextModification"])
+
+            # Healthy read_files and editor view (must NOT count as edits; view resets/tracks progress without triggering edit)
+            editor_view = joker.process_hook(
+                "cline",
+                {
+                    "hookName": "tool_result",
+                    "taskId": cline_task,
+                    "workspaceRoots": [directory],
+                    "tool_result": {
+                        "id": "call_cline_view",
+                        "name": "editor",
+                        "input": {"path": "app.py", "command": "view"},
+                        "output": "1 | ok",
+                    },
+                },
+                base, mode="tactical", config_path=config_path,
+            )
+            self.assertEqual({}, editor_view)
+            # First submit_and_exit failure updates error state; second triggers Beat 2 even when tool_result.error == "[object Object]"
+            submit_err_payload = {
+                "hookName": "tool_result",
+                "taskId": cline_task,
+                "workspaceRoots": [directory],
+                "tool_result": {
+                    "id": "call_cline_3",
+                    "name": "submit_and_exit",
+                    "output": {"error": "Invalid input: summary required"},
+                    "error": "[object Object]",
+                },
+                "postToolUse": {"toolName": "submit_and_exit", "success": False},
+            }
+            self.assertEqual({}, joker.process_hook("cline", submit_err_payload, base, mode="tactical", config_path=config_path))
+            submit_err_payload2 = json.loads(json.dumps(submit_err_payload))
+            submit_err_payload2["tool_result"]["id"] = "call_cline_4"
+            res4 = joker.process_hook("cline", submit_err_payload2, base, mode="tactical", config_path=config_path)
+            self.assertEqual("stall_breaker", res4["kind"])
+            self.assertEqual("ESCALATE", res4["verdict"])
+            out4 = joker.format_host_output("cline", "post_tool", res4)
+            self.assertEqual(False, out4["cancel"])
+            self.assertIn("R3 Meta", out4["contextModification"])
+            # Also verify output.error superseded "[object Object]" placeholder
+            submit_err_digest = joker.digest(("other", "submit_and_exit", "invalid input: summary required"))
+            self.assertEqual(submit_err_digest, res4["evidence_ref"])
 
 
 if __name__ == "__main__":
