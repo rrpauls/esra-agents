@@ -121,7 +121,11 @@ def build_hermes(output: Path) -> None:
         add(archive, f"{archive_root}/plugin.yaml", read_source(ROOT / "adapters/hermes/plugin/plugin.yaml"))
         add(archive, f"{archive_root}/__init__.py", read_source(ROOT / "adapters/hermes/plugin/__init__.py"))
         add(archive, f"{archive_root}/review_wakeup.py", read_source(ROOT / "adapters/hermes/plugin/review_wakeup.py"), True)
-        for relative in ("adapters/hermes/adapter.json", "adapters/hermes/legacy-skill-map.json"):
+        for relative in (
+            "adapters/hermes/adapter.json",
+            "adapters/hermes/legacy-skill-map.json",
+            "adapters/hermes/joker-config.example.json",
+        ):
             path = ROOT / relative
             add(archive, f"{archive_root}/{relative}", read_source(path))
         add(archive, f"{archive_root}/install.sh", read_source(ROOT / "adapters/hermes/install.sh"), True)

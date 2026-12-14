@@ -726,6 +726,141 @@ class JokerTests(unittest.TestCase):
         self.assertTrue(final["ui_touched"])
         self.assertEqual(2, final["joker_calls_used"])
 
+    def test_hermes_tactical_hooks_terminal_json_patch_and_pre_verify(self):
+        hermes_session = "20261214_hermes_joker"
+        base = self.base
+        config_path = base / "joker-config.json"
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(json.dumps({
+            "allow_network_joker": False,
+            "max_joker_calls": 2,
+            "changed_scope_threshold": 4,
+        }))
+
+        joker.process_hook("hermes", {"hook_event_name": "on_session_start", "session_id": hermes_session}, base, mode="tactical")
+
+        # First read records novel evidence; 3 subsequent identical repeats trigger Beat 1 MISS + reset.
+        for idx in range(4):
+            res = joker.process_hook(
+                "hermes",
+                {
+                    "hook_event_name": "transform_tool_result",
+                    "session_id": hermes_session,
+                    "tool_call_id": f"read_{idx}",
+                    "tool_name": "terminal",
+                    "args": {"command": "cat file.py"},
+                    "result": json.dumps({"output": "same content", "exit_code": 0, "error": None}),
+                    "status": "ok",
+                },
+                base, mode="tactical", config_path=config_path,
+            )
+            if idx < 3:
+                self.assertEqual({}, res)
+            else:
+                self.assertEqual("MISS", res["verdict"])
+                out = joker.format_host_output("hermes", "post_tool", res)
+                self.assertIn("R1 Local", out["append_text"])
+
+        # Same terminal JSON failing twice triggers repeat-failure Beat 2 (ESCALATE).
+        for idx in range(2):
+            ev = {
+                "hook_event_name": "transform_tool_result",
+                "session_id": hermes_session,
+                "tool_call_id": f"fail_{idx}",
+                "tool_name": "terminal",
+                "args": {"command": "pytest"},
+                "result": json.dumps({"output": "FAILED test_a", "exit_code": 1, "error": None}),
+                "status": "error",
+                "error_type": "tool_error",
+                "error_message": "exit 1",
+                "cwd": "/tmp/ws",
+            }
+            dec = joker.process_hook("hermes", ev, base, mode="tactical", config_path=config_path)
+        self.assertEqual("ESCALATE", dec["verdict"])
+
+        # Lock nudge from pre_tool_call queues notice for pre_llm_call.
+        edit_ev = {
+            "hook_event_name": "transform_tool_result",
+            "session_id": hermes_session,
+            "tool_call_id": "patch_1",
+            "tool_name": "patch",
+            "args": {"mode": "patch", "patch": "*** Begin Patch\n*** Update File: src/ui.css\n"},
+            "result": json.dumps({"success": True}),
+            "status": "ok",
+            "cwd": "/tmp/ws",
+        }
+        joker.process_hook("hermes", edit_ev, base, mode="tactical", config_path=config_path)
+        deliver = joker.process_hook(
+            "hermes",
+            {"hook_event_name": "pre_llm_call", "session_id": hermes_session, "parent_session_id": ""},
+            base, mode="tactical", config_path=config_path,
+        )
+        self.assertEqual({}, deliver)  # lock_nudge only runs before budget exhaustion
+
+        # Fresh session validates pre_tool_call lock_nudge -> pre_llm_call + pre_verify.
+        sess2 = "hermes-lock-verify"
+        joker.process_hook("hermes", {"hook_event_name": "on_session_start", "session_id": sess2}, base, mode="tactical")
+        for idx in range(2):
+            joker.process_hook(
+                "hermes",
+                {
+                    "hook_event_name": "transform_tool_result",
+                    "session_id": sess2,
+                    "tool_call_id": f"f_{idx}",
+                    "tool_name": "patch",
+                    "args": {"mode": "replace", "path": "src/app.css"},
+                    "result": json.dumps({"success": False, "error": "no match"}),
+                    "status": "error",
+                    "error_message": "no match",
+                },
+                base, mode="tactical", config_path=config_path,
+            )
+        # Re-editing locked src/app.css via pre_tool_call queues lock nudge for pre_llm_call.
+        joker.process_hook(
+            "hermes",
+            {
+                "hook_event_name": "pre_tool_call",
+                "session_id": sess2,
+                "tool_call_id": "pre_1",
+                "tool_name": "write_file",
+                "args": {"path": "src/app.css", "content": "body {}"},
+            },
+            base, mode="tactical", config_path=config_path,
+        )
+        llm_in = joker.process_hook("hermes", {"hook_event_name": "pre_llm_call", "session_id": sess2}, base, mode="tactical")
+        llm_out = joker.format_host_output("hermes", "user_prompt", llm_in)
+        self.assertIn("exclusion", llm_out["context"])
+
+        # Pending failed check + UI edit via pre_verify escalates at attempt=0, suppressed at attempt=1.
+        joker.process_hook(
+            "hermes",
+            {
+                "hook_event_name": "transform_tool_result",
+                "session_id": sess2,
+                "tool_call_id": "chk_1",
+                "tool_name": "terminal",
+                "args": {"command": "pytest"},
+                "result": json.dumps({"output": "1 failed", "exit_code": 1}),
+                "status": "error",
+                "check_passed": False,
+            },
+            base, mode="tactical", config_path=config_path,
+        )
+        stop_dec = joker.process_hook(
+            "hermes",
+            {"hook_event_name": "pre_verify", "session_id": sess2, "attempt": 0, "changed_paths": ["src/app.css"]},
+            base, mode="tactical", config_path=config_path,
+        )
+        stop_out = joker.format_host_output("hermes", "pre_stop", stop_dec)
+        self.assertEqual("continue", stop_out["action"])
+        self.assertIn("Joker budget exhausted", stop_out["message"])
+        stop_retry = joker.process_hook(
+            "hermes",
+            {"hook_event_name": "pre_verify", "session_id": sess2, "attempt": 1, "changed_paths": ["src/app.css"]},
+            base, mode="tactical", config_path=config_path,
+        )
+        self.assertEqual({}, joker.format_host_output("hermes", "pre_stop", stop_retry))
+
 
 if __name__ == "__main__":
     unittest.main()

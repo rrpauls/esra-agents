@@ -1,4 +1,5 @@
 import io
+import json
 import os
 import stat
 import subprocess
@@ -206,6 +207,70 @@ class FilesystemSecurityTests(unittest.TestCase):
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertEqual("fixture", (home / "plugins/esra-agents/review_wakeup.py").read_text())
             self.assertEqual("fixture", (home / "plugins/esra-agents/VERSION").read_text())
+
+    def test_hermes_installer_profiles_repair_and_preservation(self):
+        installer = build_distributions.ROOT / "adapters/hermes/install.sh"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            home = root / "hermes-home"
+            project = root / "project"
+            home.mkdir()
+            project.mkdir()
+            env = {**os.environ, "HERMES_HOME": str(home)}
+
+            # Fresh observational --user install
+            r1 = subprocess.run(["sh", str(installer), "--user"], env=env, capture_output=True, text=True)
+            self.assertEqual(0, r1.returncode, r1.stderr)
+            plugin_dir = home / "plugins/esra-agents"
+            self.assertEqual({"profile": "observational"}, json.loads((plugin_dir / "esra-profile.json").read_text()))
+            self.assertEqual(0o700, plugin_dir.stat().st_mode & 0o777)
+            self.assertEqual(0o600, (plugin_dir / "plugin.yaml").stat().st_mode & 0o777)
+            self.assertEqual(0o700, (plugin_dir / "review_wakeup.py").stat().st_mode & 0o777)
+            self.assertFalse((home / "esra/data/joker-config.json").exists())
+
+            # Re-install without --repair refuses overwrite
+            r_dup = subprocess.run(["sh", str(installer), "--user"], env=env, capture_output=True, text=True)
+            self.assertNotEqual(0, r_dup.returncode)
+
+            # Dirty state + user artifacts + custom skill + custom joker-config
+            data_dir = home / "esra/data"
+            data_dir.mkdir(parents=True)
+            (data_dir / "events.jsonl").write_text('{"kind":"lifecycle"}\n')
+            joker_dir = data_dir / "joker"
+            joker_dir.mkdir()
+            (joker_dir / "session.json").write_text('{"keep":true}\n')
+            custom_cfg = {"mode": "tactical", "allow_network_joker": False, "max_joker_calls": 2, "changed_scope_threshold": 6}
+            (data_dir / "joker-config.json").write_text(json.dumps(custom_cfg))
+            custom_skill = plugin_dir / "skills/custom-user-skill"
+            custom_skill.mkdir()
+            (custom_skill / "SKILL.md").write_text("# Keep custom skill\n")
+            stale_runtime = plugin_dir / "runtime/stale.py"
+            stale_runtime.write_text("# stale")
+            os.chmod(plugin_dir / "plugin.yaml", 0o644)
+
+            r2 = subprocess.run(
+                ["sh", str(installer), "--user", "--profile", "tactical", "--repair"],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(0, r2.returncode, r2.stderr)
+            self.assertEqual({"profile": "tactical"}, json.loads((plugin_dir / "esra-profile.json").read_text()))
+            self.assertEqual(0o600, (plugin_dir / "plugin.yaml").stat().st_mode & 0o777)
+            self.assertFalse(stale_runtime.exists())
+            self.assertTrue((custom_skill / "SKILL.md").is_file())
+            self.assertEqual('{"kind":"lifecycle"}\n', (data_dir / "events.jsonl").read_text())
+            self.assertEqual('{"keep":true}\n', (joker_dir / "session.json").read_text())
+            self.assertEqual(custom_cfg, json.loads((data_dir / "joker-config.json").read_text()))
+            self.assertEqual(0o600, (data_dir / "joker-config.json").stat().st_mode & 0o777)
+
+            # Project-local install initializes tactical joker-config cleanly when absent
+            r3 = subprocess.run(
+                ["sh", str(installer), "--project", str(project), "--profile", "tactical"],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(0, r3.returncode, r3.stderr)
+            proj_cfg = json.loads((project / ".hermes/esra/data/joker-config.json").read_text())
+            self.assertFalse(proj_cfg["allow_network_joker"])
+            self.assertEqual(2, proj_cfg["max_joker_calls"])
 
 
 if __name__ == "__main__":

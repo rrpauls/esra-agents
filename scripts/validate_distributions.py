@@ -151,6 +151,12 @@ def validate_package(name: str, archive: ZipFile) -> list[str]:
     if name == "esra-agents-hermes.zip":
         if f"version: {version()}\n" not in read("plugin.yaml").decode():
             errors.append("Hermes manifest version drift")
+        for meta_file in ("adapters/hermes/adapter.json", "adapters/hermes/joker-config.example.json"):
+            if not isinstance(json.loads(read(meta_file)), dict):
+                errors.append(f"{name}: {meta_file} must be a JSON object")
+        installer = archive.getinfo(f"{root}/install.sh")
+        if not ((installer.external_attr >> 16) & 0o111):
+            errors.append(f"{name}: install.sh must be executable")
     if name == "esra-agents-claude.zip":
         market = json.loads(read(".claude-plugin/marketplace.json"))
         if market["metadata"]["version"] != version() or market["plugins"][0]["version"] != version():

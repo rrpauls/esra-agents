@@ -83,8 +83,11 @@ def validate() -> list[str]:
     if joker_example.get("allow_network_joker") is not False or joker_example.get("max_joker_calls") != 2:
         errors.append("MiniMax Code joker-config.example.json must default allow_network_joker=false and max_joker_calls=2")
     hermes = read("adapters/hermes/adapter.json")
-    if hermes.get("native_lifecycle_hook") is not True:
-        errors.append("Hermes adapter must declare its native lifecycle hook")
+    if hermes.get("host") != "hermes" or hermes.get("native_lifecycle_hook") is not True:
+        errors.append("Hermes adapter must declare host=hermes and native_lifecycle_hook=true")
+    hermes_joker_example = read("adapters/hermes/joker-config.example.json")
+    if hermes_joker_example.get("allow_network_joker") is not False or hermes_joker_example.get("max_joker_calls") != 2:
+        errors.append("Hermes joker-config.example.json must default allow_network_joker=false and max_joker_calls=2")
     openclaw = read("openclaw.plugin.json")
     package = read("package.json")
     if openclaw.get("id") != "esra-agents" or openclaw.get("version") != version():

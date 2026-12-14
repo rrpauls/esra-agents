@@ -76,6 +76,8 @@
         "plugin.yaml",
         "__init__.py",
         "review_wakeup.py",
+        "adapters/hermes/adapter.json",
+        "adapters/hermes/joker-config.example.json",
         "install.sh",
         "runtime/esra_controller.py",
         "VERSION"
@@ -424,7 +426,7 @@
       "runtime_capability": "local",
       "required_manifest": "plugin.yaml",
       "external_publication_requirement": "catalog and desktop catalog listing not published",
-      "verification_status": "native root/archive validation and registration; managed install/update/pin skipped: host package manager missing uv.lock",
+      "verification_status": "native root/archive validation, hardened install/--repair, observational and live tactical Joker verified against isolated hermes -z; managed git update/pin skipped without source",
       "sources": [
         "https://hermes-agent.nousresearch.com/docs/user-guide/features/plugins/"
       ],

@@ -24,11 +24,11 @@ HOSTS = {
 
 EVENTS = {
     "session_start": ("SessionStart", "on_session_start"),
-    "user_prompt": ("UserPromptSubmit", "PreInvocation", "before_prompt_build"),
+    "user_prompt": ("UserPromptSubmit", "PreInvocation", "before_prompt_build", "pre_llm_call"),
     "pre_tool": ("PreToolUse", "pre_tool_call", "before_tool_call"),
-    "post_tool": ("PostToolUse", "PostToolUseFailure", "post_tool_call", "after_tool_call"),
+    "post_tool": ("PostToolUse", "PostToolUseFailure", "post_tool_call", "after_tool_call", "transform_tool_result"),
     "post_invocation": ("PostInvocation", "post_llm_call"),
-    "pre_stop": ("Stop", "PreStop"),
+    "pre_stop": ("Stop", "PreStop", "pre_verify"),
     "session_end": ("SessionEnd", "on_session_end"),
 }
 EVENT_NAMES = {
@@ -101,13 +101,25 @@ def normalize_hook_event(host: str, payload: dict, event_override: str | None = 
             "stop_hook_active",
         ) if key in payload
     }
-    if "stop_hook_active" not in passthrough and "continuationActive" in payload:
-        passthrough["stop_hook_active"] = payload["continuationActive"] is True
+    if "changed_scopes" not in passthrough and isinstance(payload.get("changed_paths"), list):
+        passthrough["changed_scopes"] = payload["changed_paths"]
+    if "stop_hook_active" not in passthrough:
+        if "continuationActive" in payload:
+            passthrough["stop_hook_active"] = payload["continuationActive"] is True
+        elif type(payload.get("attempt")) is int:
+            passthrough["stop_hook_active"] = payload["attempt"] > 0
+    status = payload.get("status")
+    status_failed = isinstance(status, str) and status.casefold() in {"error", "failed", "blocked"}
     return {
         "event": event,
         "native_event": native if event else None,
         "session_id": payload.get("session_id") or payload.get("sessionId") or payload.get("conversationId"),
-        "root_task_id": payload.get("root_task_id") or payload.get("rootTaskId") or payload.get("rootConversationId"),
+        "root_task_id": (
+            payload.get("root_task_id")
+            or payload.get("rootTaskId")
+            or payload.get("rootConversationId")
+            or (payload.get("parent_session_id") or None)
+        ),
         "turn_id": turn_id,
         "event_id": payload.get("event_id") or payload.get("eventId") or (
             tool_id if event in {"pre_tool", "post_tool"} else None
@@ -116,9 +128,9 @@ def normalize_hook_event(host: str, payload: dict, event_override: str | None = 
         "correlation_id": payload.get("correlation_id") or payload.get("correlationId"),
         "esra_generated": payload.get("esra_generated") is True,
         "tool_name": payload.get("tool_name") or payload.get("toolName") or tool_call.get("name"),
-        "tool_input": payload.get("tool_input") or payload.get("toolInput") or tool_call.get("args"),
+        "tool_input": payload.get("tool_input") or payload.get("toolInput") or payload.get("args") or tool_call.get("args"),
         "tool_result": tool_result,
-        "failed": folded == "posttoolusefailure" or payload.get("failed") is True,
-        "error": payload.get("error"),
+        "failed": folded == "posttoolusefailure" or payload.get("failed") is True or status_failed,
+        "error": payload.get("error") or payload.get("error_message"),
         **passthrough,
     }

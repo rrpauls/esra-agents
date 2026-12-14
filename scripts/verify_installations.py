@@ -220,6 +220,9 @@ def commands(host: str, cli: str, plugin: Path, *, install: bool, source: str | 
             steps += [[cli, "plugins", "install", source, "--no-enable"],
                       [cli, "plugins", "check-updates"], [cli, "plugins", "update", "esra-agents"],
                       [cli, "plugins", "remove", "esra-agents"]]
+        elif install:
+            steps += [["/bin/sh", str(plugin / "install.sh"), "--user"],
+                      ["/bin/sh", str(plugin / "install.sh"), "--user", "--profile", "tactical", "--repair"]]
         return steps
     if host == "openclaw":
         steps = [[cli, "plugins", "validate", "--root", str(plugin), "--json"]]

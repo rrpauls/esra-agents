@@ -310,9 +310,46 @@ local hooks, runtime, filesystem persistence or autonomous controller is deploye
 
 ## Hermes Agent / Desktop
 
-The repository root now exposes native `plugin.yaml` and a small Python entry
-point delegating to the existing adapter. Managed installation registers all six
-skills, four hooks and the guarded controller. Explicit enablement is required.
+The repository root exposes native `plugin.yaml` and a small Python entry point
+delegating to `adapters/hermes/plugin/`. Native or script installation registers
+all six skills, nine lifecycle hooks (`on_session_start`, `pre_llm_call`,
+`pre_tool_call`, `transform_tool_result`, `post_tool_call`, `pre_verify`,
+`post_llm_call`, `on_session_end`, `on_skill_lifecycle`), and the guarded
+controller. Explicit enablement in Hermes is required.
+
+### One-Prompt Install & Repair (`install.sh`)
+
+```bash
+# Fresh user install (observational lifecycle recording + guarded controller)
+sh adapters/hermes/install.sh --user --profile observational
+hermes plugins enable esra-agents
+
+# Enable opt-in Tactical Joker (offline blind-spot checks, zero network calls)
+sh adapters/hermes/install.sh --user --profile tactical --repair
+
+# Repair a partial or drifted install (preserves joker-config.json, events.jsonl, joker/, and custom skills)
+sh adapters/hermes/install.sh --user --repair
+
+# Project-local install (requires HERMES_ENABLE_PROJECT_PLUGINS=1 when launching Hermes)
+sh adapters/hermes/install.sh --project /path/to/repo --profile tactical
+```
+
+From an extracted `esra-agents-hermes.zip`, run `./install.sh` with the same
+flags (`--user` or `--project <dir>`, `--profile observational|tactical`,
+`--repair`, `--data-dir <dir>`). Without `--repair`, `install.sh` refuses to
+overwrite an existing `~/.hermes/plugins/esra-agents` directory or any symlinked
+path. With `--repair`, ESRA-owned plugin files (`plugin.yaml`, `__init__.py`,
+`review_wakeup.py`, `esra-profile.json`, `runtime/`, `skills/esra-*`) are
+atomically repaired with `0700`/`0600` permissions while preserving user custom
+skills, `$HERMES_HOME/esra/data/joker-config.json`, `events.jsonl`, `joker/`,
+and `esra-controller/` state.
+
+Verify plugin registration and Joker status:
+
+```bash
+hermes plugins validate ~/.hermes/plugins/esra-agents --json
+python3 ~/.hermes/plugins/esra-agents/runtime/esra_joker.py status --host hermes
+```
 
 ```bash
 # Native install follows the repository default branch (main / edge).
@@ -591,7 +628,7 @@ secrets or raw session identifiers are persisted.
 | Google / Gemini Web skills | manual-upload | manual-replace / manual-replace | none | none | official-docs; package-contract-tested; live-integration-pending |
 | xAI / Grok Build / CLI | git, native-marketplace, local-path, release-zip | manual-native / manual-native | native | local | native validate and isolated tracked Git install/discovery/update/remove; five skills and hooks discovered; live dispatch pending |
 | xAI / Grok Web / Bot instructions | manual-upload | manual-replace / manual-replace | none | none | file guidance only; persistent Bot skills and ZIP import unverified |
-| Hermes / Agent / Desktop | git, local-path, release-zip, catalog-submission | manual-native / automatic-opt-in | native | local | native root/archive validation and registration; managed install/update/pin skipped: host package manager missing uv.lock |
+| Hermes / Agent / Desktop | git, local-path, release-zip, catalog-submission | manual-native / automatic-opt-in | native | local | native root/archive validation, hardened install/--repair, observational and live tactical Joker verified against isolated hermes -z; managed git update/pin skipped without source |
 | OpenClaw / Gateway / CLI | git, local-path, release-zip, tarball, npm, catalog-submission | manual-native / manual-native | native | local | official-docs; package-contract-tested; live-integration-pending |
 | Google / Antigravity CLI / IDE / 2.0 custom | local-path, release-zip | manual-replace / manual-replace | native | local | isolated agy plugin lifecycle and repair; live agy 1.5.30 observational and tactical hooks verified |
 | MiniMax / MiniMax Code (mcode) CLI | local-path, release-zip, git | manual-replace / manual-replace | native | local | live-verified on mcode 0.8.8 (fresh install, --repair, observational & tactical PTC/bash hooks, privacy & 0700/0600) |
