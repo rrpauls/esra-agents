@@ -147,7 +147,19 @@ class InstallationContractTests(unittest.TestCase):
             module.register(ctx)
             self.assertEqual({path.parent.name for path in (ROOT / "skills").glob("*/SKILL.md")}, set(ctx.skills))
             self.assertIn("esra-joker", ctx.skills)
-            self.assertEqual(4, len(ctx.hooks))
+            self.assertEqual(9, len(ctx.hooks))
+            for hook_name in (
+                "on_session_start",
+                "pre_llm_call",
+                "pre_tool_call",
+                "transform_tool_result",
+                "post_tool_call",
+                "pre_verify",
+                "post_llm_call",
+                "on_session_end",
+                "on_skill_lifecycle",
+            ):
+                self.assertIn(hook_name, ctx.hooks)
             self.assertIn("esra_controller", ctx.tools)
             self.assertFalse((root / "config.yaml").exists())
 

@@ -66,7 +66,17 @@ class AdapterTests(unittest.TestCase):
         adapter = json.loads((ROOT / "adapters/hermes/adapter.json").read_text())
         self.assertTrue(adapter["native_lifecycle_hook"])
         self.assertEqual(
-            {"post_tool_call", "post_llm_call", "on_session_end", "on_skill_lifecycle"},
+            {
+                "on_session_start",
+                "pre_llm_call",
+                "pre_tool_call",
+                "transform_tool_result",
+                "post_tool_call",
+                "pre_verify",
+                "post_llm_call",
+                "on_session_end",
+                "on_skill_lifecycle",
+            },
             set(adapter["hooks"]),
         )
 

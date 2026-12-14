@@ -76,7 +76,17 @@ class HermesPluginTests(unittest.TestCase):
             plugin = load_plugin()
             plugin.register(ctx)
             self.assertEqual(
-                {"post_tool_call", "post_llm_call", "on_session_end", "on_skill_lifecycle"},
+                {
+                    "on_session_start",
+                    "pre_llm_call",
+                    "pre_tool_call",
+                    "transform_tool_result",
+                    "post_tool_call",
+                    "pre_verify",
+                    "post_llm_call",
+                    "on_session_end",
+                    "on_skill_lifecycle",
+                },
                 set(ctx.hooks),
             )
             self.assertEqual({path.parent.name for path in (ROOT / "skills").glob("*/SKILL.md")}, set(ctx.skills))
@@ -146,6 +156,208 @@ class HermesPluginTests(unittest.TestCase):
             self.assertEqual(result["wakeup_script"], calls[1]["monitor"])
             self.assertEqual(["esra-orchestrator"], calls[1]["skills"])
             self.assertTrue(Path(result["wakeup_script"]).is_file())
+
+    def test_observational_profile_records_lifecycle_without_joker_state_or_leaks(self):
+        plugin = load_plugin()
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            with patch.dict(os.environ, {"HERMES_HOME": temp}, clear=False):
+                ctx = FakeContext(home / "state", home / "skills")
+                plugin.register(ctx)
+                self.assertIsNone(ctx.hooks["on_session_start"](session_id="RAW-HERMES-SESS", model="m", platform="cli"))
+                self.assertIsNone(ctx.hooks["pre_llm_call"](
+                    session_id="RAW-HERMES-SESS", task_id="T1", turn_id="TR1",
+                    user_message="PRIVATE-USER-PROMPT", is_first_turn=True,
+                ))
+                self.assertIsNone(ctx.hooks["pre_tool_call"](
+                    session_id="RAW-HERMES-SESS", tool_call_id="tc1", tool_name="terminal",
+                    args={"command": "SECRET_CMD"},
+                ))
+                transformed = ctx.hooks["transform_tool_result"](
+                    session_id="RAW-HERMES-SESS", tool_call_id="tc1", tool_name="terminal",
+                    args={"command": "SECRET_CMD"}, result='{"output":"PROBE","exit_code":1}',
+                    status="error", error_type="tool_error", error_message="exit 1",
+                )
+                self.assertIsNone(transformed)
+                ctx.hooks["post_tool_call"](
+                    session_id="RAW-HERMES-SESS", tool_call_id="tc1", tool_name="terminal",
+                    args={"command": "SECRET_CMD"}, result='{"output":"PROBE","exit_code":1}',
+                    status="ok",
+                )
+                self.assertIsNone(ctx.hooks["pre_verify"](
+                    session_id="RAW-HERMES-SESS", attempt=0, changed_paths=["ui/app.css"],
+                ))
+                ctx.hooks["post_llm_call"](session_id="RAW-HERMES-SESS", assistant_response="SECRET_REPLY")
+                ctx.hooks["on_skill_lifecycle"](session_id="RAW-HERMES-SESS", action="use", skill_name="esra-decisions")
+                ctx.hooks["on_session_end"](session_id="RAW-HERMES-SESS", completed=True, failed=False, interrupted=False)
+
+            events_file = home / "esra" / "data" / "events.jsonl"
+            self.assertTrue(events_file.is_file())
+            text = events_file.read_text(encoding="utf-8")
+            self.assertIn("transform_tool_result", text)
+            self.assertIn("pre_verify", text)
+            self.assertIn("on_skill_lifecycle", text)
+            self.assertNotIn('"post_tool_call"', text)
+            for secret in ("RAW-HERMES-SESS", "PRIVATE-USER-PROMPT", "SECRET_CMD", "SECRET_REPLY"):
+                self.assertNotIn(secret, text)
+            self.assertFalse((home / "esra" / "data" / "joker").exists())
+
+    def test_tactical_joker_transform_tool_result_dedup_pre_llm_and_pre_verify(self):
+        plugin = load_plugin()
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            data_dir = home / "esra" / "data"
+            data_dir.mkdir(parents=True)
+            (data_dir / "joker-config.json").write_text(json.dumps({
+                "mode": "tactical",
+                "allow_network_joker": False,
+                "max_joker_calls": 2,
+                "changed_scope_threshold": 4,
+            }))
+            with patch.dict(os.environ, {"HERMES_HOME": temp}, clear=False):
+                ctx = FakeContext(home / "state", home / "skills")
+                ctx.settings["profile"] = "tactical"
+                plugin.register(ctx)
+                ctx.hooks["on_session_start"](session_id="hermes-tact-1", model="m", platform="cli")
+
+                first = ctx.hooks["transform_tool_result"](
+                    session_id="hermes-tact-1", tool_call_id="tc1", tool_name="terminal",
+                    args={"command": "pytest"}, result='{"output": "AssertionError: 1 != 2", "exit_code": 1}',
+                    status="error", error_type="tool_error", error_message="exit 1",
+                )
+                self.assertIsNone(first)
+                ctx.hooks["post_tool_call"](
+                    session_id="hermes-tact-1", tool_call_id="tc1", tool_name="terminal",
+                    args={"command": "pytest"}, result='{"output": "AssertionError: 1 != 2", "exit_code": 1}',
+                    status="ok",
+                )
+
+                second = ctx.hooks["transform_tool_result"](
+                    session_id="hermes-tact-1", tool_call_id="tc2", tool_name="terminal",
+                    args={"command": "pytest"}, result='{"output": "AssertionError: 1 != 2", "exit_code": 1}',
+                    status="error", error_type="tool_error", error_message="exit 1",
+                )
+                self.assertIsNotNone(second)
+                self.assertIn("[ESRA Joker]", second)
+                self.assertIn("R1 Local", second)
+                ctx.hooks["post_tool_call"](
+                    session_id="hermes-tact-1", tool_call_id="tc2", tool_name="terminal",
+                    args={"command": "pytest"}, result=second, status="ok",
+                )
+
+                # pre_tool_call lock nudge on excluded scope queues context for pre_llm_call
+                ctx.hooks["transform_tool_result"](
+                    session_id="hermes-tact-1", tool_call_id="tc3", tool_name="write_file",
+                    args={"path": "src/view.tsx", "content": "<div/>"}, result='{"bytes_written": 6}',
+                    status="ok",
+                )
+                # Re-opening another session to exercise both lock_nudge -> pre_llm_call and pre_verify
+                ctx2 = FakeContext(home / "state2", home / "skills")
+                ctx2.settings["profile"] = "tactical"
+                plugin.register(ctx2)
+                s2 = "hermes-tact-2"
+                ctx2.hooks["on_session_start"](session_id=s2, model="m", platform="cli")
+                for cid in ("a1", "a2"):
+                    ctx2.hooks["transform_tool_result"](
+                        session_id=s2, tool_call_id=cid, tool_name="patch",
+                        args={"mode": "replace", "path": "src/view.tsx"},
+                        result='{"success": false, "error": "mismatch"}',
+                        status="error", error_type="tool_error", error_message="mismatch",
+                    )
+                ctx2.hooks["pre_tool_call"](
+                    session_id=s2, tool_call_id="pre1", tool_name="write_file",
+                    args={"path": "src/view.tsx", "content": "<div/>"},
+                )
+                nudge = ctx2.hooks["pre_llm_call"](
+                    session_id=s2, task_id="T2", turn_id="TR2", user_message="continue",
+                )
+                self.assertIsNotNone(nudge)
+                self.assertIn("exclusion", nudge["context"])
+                self.assertIsNone(ctx2.hooks["pre_llm_call"](
+                    session_id=s2, task_id="T2", turn_id="TR3", user_message="next",
+                ))
+
+                # pre_verify escalation on UI file with failed check -> continue on attempt=0, None on attempt=1
+                ctx2.hooks["transform_tool_result"](
+                    session_id=s2, tool_call_id="chk1", tool_name="terminal",
+                    args={"command": "npm test"}, result='{"output": "fail", "exit_code": 1}',
+                    status="error", check_passed=False,
+                )
+                verify_nudge = ctx2.hooks["pre_verify"](
+                    session_id=s2, attempt=0, changed_paths=["src/view.tsx"],
+                )
+                self.assertIsNotNone(verify_nudge)
+                self.assertEqual("continue", verify_nudge["action"])
+                self.assertIn("Joker budget exhausted", verify_nudge["message"])
+                self.assertIsNone(ctx2.hooks["pre_verify"](
+                    session_id=s2, attempt=1, changed_paths=["src/view.tsx"],
+                ))
+
+    def test_controller_accounting_at_post_tool_boundary_and_durable_replay_dedup(self):
+        plugin = load_plugin()
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            data_dir = home / "esra" / "data"
+            data_dir.mkdir(parents=True)
+            (data_dir / "joker-config.json").write_text(json.dumps({
+                "mode": "tactical",
+                "allow_network_joker": False,
+                "max_joker_calls": 2,
+                "changed_scope_threshold": 4,
+            }))
+            with patch.dict(os.environ, {"HERMES_HOME": temp}, clear=False):
+                ctx = FakeContext(home / "state", home / "skills")
+                ctx.settings["profile"] = "tactical"
+                plugin.register(ctx)
+                # Session A starts transform, Session B concurrently calls on_session_start (must NOT clear Session A meta)
+                ctx.hooks["on_session_start"](session_id="sess-A", model="m", platform="cli")
+                self.assertIsNone(ctx.hooks["transform_tool_result"](
+                    session_id="sess-A", tool_call_id="tc_split", tool_name="terminal",
+                    result="ok", status="",
+                ))
+                ctx.hooks["on_session_start"](session_id="sess-B", model="m", platform="cli")
+                # post_tool_call supplies final error status and duration_ms=12 -> Controller gets exact 1 failure event
+                ctx.hooks["post_tool_call"](
+                    session_id="sess-A", tool_call_id="tc_split", tool_name="terminal",
+                    result="boom", status="error", error_type="tool_error", duration_ms=12,
+                )
+                telemetry = (home / "state" / "events.jsonl").read_text(encoding="utf-8").splitlines()
+                tool_events = [json.loads(line) for line in telemetry if '"tool_call"' in line]
+                self.assertEqual(1, len(tool_events))
+                self.assertEqual("failure", tool_events[0]["outcome"])
+                self.assertEqual(12, tool_events[0]["duration_ms"])
+
+                # Same-ID transform replay across module reload must hit durable JokerState dedup, not fire Beat 1
+                replay_payload = dict(
+                    session_id="sess-replay", tool_call_id="tc_same", tool_name="terminal",
+                    args={"command": "pytest"}, result='{"output": "fail", "exit_code": 1}',
+                    status="error", error_type="tool_error", error_message="exit 1",
+                )
+                ctx.hooks["on_session_start"](session_id="sess-replay", model="m", platform="cli")
+                self.assertIsNone(ctx.hooks["transform_tool_result"](**replay_payload))
+                plugin_reloaded = load_plugin()
+                ctx_reloaded = FakeContext(home / "state2", home / "skills")
+                ctx_reloaded.settings["profile"] = "tactical"
+                plugin_reloaded.register(ctx_reloaded)
+                self.assertIsNone(ctx_reloaded.hooks["transform_tool_result"](**replay_payload))
+                # Distinct failing tool_call_id triggers Beat 1 inline challenge; Controller retains failure + duration on post_tool_call
+                out2 = ctx_reloaded.hooks["transform_tool_result"](
+                    **{**replay_payload, "tool_call_id": "tc_distinct"},
+                )
+                self.assertIsNotNone(out2)
+                self.assertIn("[ESRA Joker]", out2)
+                ctx_reloaded.hooks["post_tool_call"](
+                    session_id="sess-replay", tool_call_id="tc_distinct", tool_name="terminal",
+                    result=out2, status="ok", duration_ms=37,
+                )
+                reloaded_tools = [
+                    json.loads(line)
+                    for line in (home / "state2" / "events.jsonl").read_text(encoding="utf-8").splitlines()
+                    if '"tool_call"' in line
+                ]
+                self.assertEqual(1, len(reloaded_tools))
+                self.assertEqual("failure", reloaded_tools[0]["outcome"])
+                self.assertEqual(37, reloaded_tools[0]["duration_ms"])
 
 
 if __name__ == "__main__":

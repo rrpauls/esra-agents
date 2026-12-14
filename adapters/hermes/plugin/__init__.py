@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import OrderedDict
 import json
 import logging
 import os
@@ -17,9 +18,15 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from runtime.esra_controller import Controller, digest  # noqa: E402
+from runtime.esra_hosts import resolve_data_dir  # noqa: E402
+from runtime.esra_joker import format_host_output, process_hook  # noqa: E402
+from runtime.esra_joker_state import read_private_json  # noqa: E402
+from runtime.esra_runtime import record_lifecycle  # noqa: E402
 
 logger = logging.getLogger(__name__)
 PLUGIN_VERSION = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+_TRANSFORM_CACHE_LIMIT = 256
+_TRANSFORM_CACHE: OrderedDict[tuple[str, str], dict[str, Any]] = OrderedDict()
 
 
 def _state_dir(ctx) -> Path:
@@ -32,6 +39,94 @@ def _state_dir(ctx) -> Path:
 
 def _agent_id(ctx) -> str:
     return str(ctx.get_config("agent_id", default="default") or "default")
+
+
+def _profile_settings() -> dict[str, Any]:
+    try:
+        value = read_private_json(PLUGIN_DIR / "esra-profile.json", {})
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _joker_mode(ctx) -> str:
+    configured = str(ctx.get_config("profile", default="") or "").strip().lower()
+    if configured in {"observational", "tactical"}:
+        return configured
+    stored = str(_profile_settings().get("profile", "") or "").strip().lower()
+    return stored if stored in {"observational", "tactical"} else "observational"
+
+
+def _data_dir(ctx) -> Path:
+    configured = str(ctx.get_config("data_dir", default="") or "").strip()
+    if not configured:
+        configured = str(_profile_settings().get("data_dir", "") or "").strip()
+    return resolve_data_dir("hermes", configured or None)
+
+
+def _cache_transform(session_id: object, tool_call_id: object, meta: dict[str, Any]) -> None:
+    if isinstance(session_id, str) and session_id and isinstance(tool_call_id, str) and tool_call_id:
+        key = (session_id, tool_call_id)
+        _TRANSFORM_CACHE[key] = meta
+        _TRANSFORM_CACHE.move_to_end(key)
+        while len(_TRANSFORM_CACHE) > _TRANSFORM_CACHE_LIMIT:
+            _TRANSFORM_CACHE.popitem(last=False)
+
+
+def _pop_transform(session_id: object, tool_call_id: object) -> dict[str, Any] | None:
+    if isinstance(session_id, str) and session_id and isinstance(tool_call_id, str) and tool_call_id:
+        return _TRANSFORM_CACHE.pop((session_id, tool_call_id), None)
+    return None
+
+
+def _build_runtime_payload(event_name: str, kwargs: dict[str, Any]) -> dict[str, Any]:
+    payload: dict[str, Any] = {"hook_event_name": event_name}
+    try:
+        payload["cwd"] = os.getcwd()
+    except OSError:
+        pass
+    for key in (
+        "session_id", "parent_session_id", "task_id", "turn_id", "tool_call_id",
+        "tool_name", "result", "status", "error_type", "error_message", "attempt",
+        "changed_paths", "completed", "failed", "interrupted", "check_passed",
+    ):
+        if key in kwargs and kwargs[key] is not None:
+            payload[key] = kwargs[key]
+    if "args" in kwargs and kwargs["args"] is not None:
+        payload["tool_input"] = kwargs["args"]
+    return payload
+
+
+def _run_runtime_hook(ctx, event_name: str, kwargs: dict[str, Any], *, record_event: bool = True) -> dict[str, Any]:
+    try:
+        data_dir = _data_dir(ctx)
+        payload = _build_runtime_payload(event_name, kwargs)
+        if record_event:
+            record_lifecycle(payload, "hermes", data_dir, event_name)
+        mode = _joker_mode(ctx)
+        if mode != "tactical":
+            return {}
+        decision = process_hook(
+            "hermes",
+            payload,
+            data_dir,
+            mode="tactical",
+            event_override=event_name,
+            config_path=data_dir / "joker-config.json",
+            controller_state_dir=_state_dir(ctx),
+        )
+        canonical_event = {
+            "pre_llm_call": "user_prompt",
+            "transform_tool_result": "post_tool",
+            "post_tool_call": "post_tool",
+            "pre_verify": "pre_stop",
+        }.get(event_name)
+        if not canonical_event:
+            return {}
+        return format_host_output("hermes", canonical_event, decision)
+    except Exception as exc:  # hooks must never block Hermes
+        logger.debug("ESRA Hermes runtime hook ignored error: %s", exc)
+        return {}
 
 
 def _controller(ctx) -> Controller:
@@ -50,8 +145,22 @@ def _observe(ctx, event: dict[str, Any], *, trigger: bool = False) -> None:
         logger.debug("ESRA observer ignored controller error: %s", exc)
 
 
-def _post_tool_call(ctx, tool_name: str = "", status: str = "", duration_ms: int | None = None,
-                    error_type: str | None = None, **_: Any) -> None:
+def _on_session_start(ctx, **kwargs: Any) -> None:
+    _run_runtime_hook(ctx, "on_session_start", kwargs)
+
+
+def _pre_llm_call(ctx, **kwargs: Any) -> dict[str, str] | None:
+    output = _run_runtime_hook(ctx, "pre_llm_call", kwargs)
+    context = output.get("context")
+    return {"context": context} if isinstance(context, str) and context.strip() else None
+
+
+def _pre_tool_call(ctx, **kwargs: Any) -> None:
+    _run_runtime_hook(ctx, "pre_tool_call", kwargs)
+
+
+def _observe_controller_tool(ctx, tool_name: str = "", status: str = "", duration_ms: int | None = None,
+                             error_type: str | None = None, **_: Any) -> None:
     failed = status not in {"", "success", "ok", "completed"}
     _observe(ctx, {
         "event_type": "tool_call",
@@ -62,17 +171,67 @@ def _post_tool_call(ctx, tool_name: str = "", status: str = "", duration_ms: int
     }, trigger=failed)
 
 
-def _post_llm_call(ctx, model: str = "", platform: str = "", **_: Any) -> None:
+def _transform_tool_result(ctx, **kwargs: Any) -> str | None:
+    output = _run_runtime_hook(ctx, "transform_tool_result", kwargs)
+    append_text = output.get("append_text")
+    rewrote = isinstance(append_text, str) and bool(append_text.strip())
+    raw_status = str(kwargs.get("status") or "")
+    raw_failed = (
+        raw_status not in {"", "success", "ok", "completed"}
+        or bool(kwargs.get("error_type"))
+        or bool(kwargs.get("error_message"))
+    )
+    _cache_transform(
+        kwargs.get("session_id"),
+        kwargs.get("tool_call_id"),
+        {
+            "rewrote_failure": bool(rewrote and raw_failed),
+            "status": raw_status if raw_status else ("error" if raw_failed else ""),
+            "error_type": kwargs.get("error_type"),
+        },
+    )
+    if rewrote:
+        raw_result = kwargs.get("result")
+        if isinstance(raw_result, str) and raw_result:
+            return f"{raw_result}\n\n[ESRA Joker]\n{append_text}"
+        return f"[ESRA Joker]\n{append_text}"
+    return None
+
+
+def _post_tool_call(ctx, **kwargs: Any) -> None:
+    transform_meta = _pop_transform(kwargs.get("session_id"), kwargs.get("tool_call_id"))
+    controller_kwargs = dict(kwargs)
+    if (
+        transform_meta
+        and transform_meta.get("rewrote_failure")
+        and str(controller_kwargs.get("status") or "") in {"", "success", "ok", "completed"}
+    ):
+        controller_kwargs["status"] = transform_meta["status"]
+        if not controller_kwargs.get("error_type") and transform_meta.get("error_type"):
+            controller_kwargs["error_type"] = transform_meta["error_type"]
+    _observe_controller_tool(ctx, **controller_kwargs)
+    _run_runtime_hook(ctx, "post_tool_call", kwargs, record_event=transform_meta is None)
+
+
+def _pre_verify(ctx, **kwargs: Any) -> dict[str, str] | None:
+    output = _run_runtime_hook(ctx, "pre_verify", kwargs)
+    if output.get("action") == "continue" and isinstance(output.get("message"), str) and output["message"].strip():
+        return {"action": "continue", "message": output["message"]}
+    return None
+
+
+def _post_llm_call(ctx, model: str = "", platform: str = "", **kwargs: Any) -> None:
     _observe(ctx, {
         "event_type": "model_call",
         "outcome": "success",
         "substantial": True,
         "evidence_digest": digest({"model": model, "platform": platform}, 16),
     })
+    _run_runtime_hook(ctx, "post_llm_call", {"model": model, "platform": platform, **kwargs})
 
 
 def _session_end(ctx, completed: bool = False, failed: bool = False,
-                 interrupted: bool = False, **_: Any) -> None:
+                 interrupted: bool = False, **kwargs: Any) -> None:
     unsuccessful = failed or interrupted or not completed
     _observe(ctx, {
         "event_type": "agent_end",
@@ -81,10 +240,13 @@ def _session_end(ctx, completed: bool = False, failed: bool = False,
         "failure_fingerprint": "session-end" if unsuccessful else None,
         "substantial": True,
     }, trigger=unsuccessful)
+    _run_runtime_hook(ctx, "on_session_end", {
+        "completed": completed, "failed": failed, "interrupted": interrupted, **kwargs,
+    })
 
 
 def _skill_lifecycle(ctx, action: str = "", skill_name: str = "", reused: bool = False,
-                     reuse_after_patch: bool = False, **_: Any) -> None:
+                     reuse_after_patch: bool = False, **kwargs: Any) -> None:
     _observe(ctx, {
         "event_type": f"skill_{action or 'lifecycle'}",
         "outcome": "success",
@@ -92,6 +254,7 @@ def _skill_lifecycle(ctx, action: str = "", skill_name: str = "", reused: bool =
         "evidence_digest": digest({"skill": skill_name, "action": action, "reused": reused,
                                    "reuse_after_patch": reuse_after_patch}, 16),
     })
+    _run_runtime_hook(ctx, "on_skill_lifecycle", {"action": action, "skill_name": skill_name, **kwargs})
 
 
 def _apply_candidate(ctx, candidate_id: str, token: str) -> dict[str, Any]:
@@ -277,7 +440,12 @@ def register(ctx) -> None:
         if skill_file.is_file():
             ctx.register_skill(skill_dir.name, skill_file)
 
+    ctx.register_hook("on_session_start", lambda **kwargs: _on_session_start(ctx, **kwargs))
+    ctx.register_hook("pre_llm_call", lambda **kwargs: _pre_llm_call(ctx, **kwargs))
+    ctx.register_hook("pre_tool_call", lambda **kwargs: _pre_tool_call(ctx, **kwargs))
+    ctx.register_hook("transform_tool_result", lambda **kwargs: _transform_tool_result(ctx, **kwargs))
     ctx.register_hook("post_tool_call", lambda **kwargs: _post_tool_call(ctx, **kwargs))
+    ctx.register_hook("pre_verify", lambda **kwargs: _pre_verify(ctx, **kwargs))
     ctx.register_hook("post_llm_call", lambda **kwargs: _post_llm_call(ctx, **kwargs))
     ctx.register_hook("on_session_end", lambda **kwargs: _session_end(ctx, **kwargs))
     ctx.register_hook("on_skill_lifecycle", lambda **kwargs: _skill_lifecycle(ctx, **kwargs))

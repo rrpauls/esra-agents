@@ -1,4 +1,6 @@
+import importlib.util
 import io
+import json
 import os
 import stat
 import subprocess
@@ -14,6 +16,7 @@ from runtime import esra_paths
 from scripts import build_distributions
 from scripts.validate_distributions import validate_members
 from tests.test_controller import SKILL_V2, passing_evaluation
+from tests.test_hermes_plugin import FakeContext
 
 
 class FilesystemSecurityTests(unittest.TestCase):
@@ -206,6 +209,163 @@ class FilesystemSecurityTests(unittest.TestCase):
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertEqual("fixture", (home / "plugins/esra-agents/review_wakeup.py").read_text())
             self.assertEqual("fixture", (home / "plugins/esra-agents/VERSION").read_text())
+
+    def test_hermes_installer_profiles_repair_and_preservation(self):
+        installer = build_distributions.ROOT / "adapters/hermes/install.sh"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            home = root / "hermes-home"
+            project = root / "project"
+            home.mkdir()
+            project.mkdir()
+            env = {**os.environ, "HERMES_HOME": str(home)}
+
+            # Fresh observational --user install
+            r1 = subprocess.run(["sh", str(installer), "--user"], env=env, capture_output=True, text=True)
+            self.assertEqual(0, r1.returncode, r1.stderr)
+            plugin_dir = home / "plugins/esra-agents"
+            expected_user_data = os.path.abspath(str(home / "esra/data"))
+            self.assertEqual(
+                {"profile": "observational", "data_dir": expected_user_data},
+                json.loads((plugin_dir / "esra-profile.json").read_text()),
+            )
+            self.assertEqual(0o700, plugin_dir.stat().st_mode & 0o777)
+            self.assertEqual(0o600, (plugin_dir / "plugin.yaml").stat().st_mode & 0o777)
+            self.assertEqual(0o700, (plugin_dir / "review_wakeup.py").stat().st_mode & 0o777)
+            self.assertFalse((home / "esra/data/joker-config.json").exists())
+
+            # Re-install without --repair refuses overwrite
+            r_dup = subprocess.run(["sh", str(installer), "--user"], env=env, capture_output=True, text=True)
+            self.assertNotEqual(0, r_dup.returncode)
+
+            # Dirty state + user artifacts + custom skill + custom joker-config
+            data_dir = home / "esra/data"
+            data_dir.mkdir(parents=True, exist_ok=True)
+            (data_dir / "events.jsonl").write_text('{"kind":"lifecycle"}\n')
+            joker_dir = data_dir / "joker"
+            joker_dir.mkdir()
+            (joker_dir / "session.json").write_text('{"keep":true}\n')
+            custom_cfg = {"mode": "tactical", "allow_network_joker": False, "max_joker_calls": 2, "changed_scope_threshold": 6}
+            (data_dir / "joker-config.json").write_text(json.dumps(custom_cfg))
+            custom_skill = plugin_dir / "skills/custom-user-skill"
+            custom_skill.mkdir()
+            (custom_skill / "SKILL.md").write_text("# Keep custom skill\n")
+            stale_runtime = plugin_dir / "runtime/stale.py"
+            stale_runtime.write_text("# stale")
+            os.chmod(plugin_dir / "plugin.yaml", 0o644)
+
+            r2 = subprocess.run(
+                ["sh", str(installer), "--user", "--profile", "tactical", "--repair"],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(0, r2.returncode, r2.stderr)
+            self.assertEqual(
+                {"profile": "tactical", "data_dir": expected_user_data},
+                json.loads((plugin_dir / "esra-profile.json").read_text()),
+            )
+            self.assertEqual(0o600, (plugin_dir / "plugin.yaml").stat().st_mode & 0o777)
+            self.assertFalse(stale_runtime.exists())
+            self.assertTrue((custom_skill / "SKILL.md").is_file())
+            self.assertEqual('{"kind":"lifecycle"}\n', (data_dir / "events.jsonl").read_text())
+            self.assertEqual('{"keep":true}\n', (joker_dir / "session.json").read_text())
+            self.assertEqual(custom_cfg, json.loads((data_dir / "joker-config.json").read_text()))
+            self.assertEqual(0o600, (data_dir / "joker-config.json").stat().st_mode & 0o777)
+
+            # Project-local install binds <project>/.hermes/esra/data even under competing user env vars
+            r3 = subprocess.run(
+                ["sh", str(installer), "--project", str(project), "--profile", "tactical"],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(0, r3.returncode, r3.stderr)
+            proj_data = Path(os.path.abspath(str(project / ".hermes/esra/data")))
+            proj_plugin_dir = project / ".hermes/plugins/esra-agents"
+            self.assertEqual(
+                {"profile": "tactical", "data_dir": str(proj_data)},
+                json.loads((proj_plugin_dir / "esra-profile.json").read_text()),
+            )
+            proj_cfg = json.loads((proj_data / "joker-config.json").read_text())
+            proj_cfg["changed_scope_threshold"] = 1
+            (proj_data / "joker-config.json").write_text(json.dumps(proj_cfg))
+
+            # Execute installed project plugin with competing HERMES_HOME and ESRA_DATA_DIR + different threshold
+            competing_dir = root / "competing-data"
+            competing_dir.mkdir()
+            (competing_dir / "joker-config.json").write_text(json.dumps({
+                "mode": "tactical", "allow_network_joker": False, "max_joker_calls": 2, "changed_scope_threshold": 9,
+            }))
+            spec = importlib.util.spec_from_file_location("esra_hermes_proj_installed", proj_plugin_dir / "__init__.py")
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            with patch.dict(os.environ, {"HERMES_HOME": str(home), "ESRA_DATA_DIR": str(competing_dir)}, clear=False):
+                ctx_proj = FakeContext(root / "proj-ctrl", project / ".hermes/skills")
+                mod.register(ctx_proj)
+                ctx_proj.hooks["on_session_start"](session_id="proj-bound-1", model="m", platform="cli")
+                self.assertTrue((proj_data / "events.jsonl").is_file())
+                self.assertTrue((proj_data / "joker").is_dir())
+                self.assertFalse((competing_dir / "events.jsonl").exists())
+                # Explicit host plugin settings.data_dir overrides installed binding
+                ctx_explicit = FakeContext(root / "exp-ctrl", project / ".hermes/skills")
+                explicit_target = root / "host-override-data"
+                ctx_explicit.settings["data_dir"] = str(explicit_target)
+                mod.register(ctx_explicit)
+                ctx_explicit.hooks["on_session_start"](session_id="exp-bound-1", model="m", platform="cli")
+                self.assertTrue((explicit_target / "events.jsonl").is_file())
+
+    def test_hermes_installer_preserves_parent_mode_and_refuses_hardlinked_config(self):
+        installer = build_distributions.ROOT / "adapters/hermes/install.sh"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            home = root / "hermes-home"
+            shared_parent = root / "shared-parent"
+            explicit_data = shared_parent / "esra-data"
+            home.mkdir()
+            shared_parent.mkdir(mode=0o755)
+            os.chmod(shared_parent, 0o755)
+            env = {**os.environ, "HERMES_HOME": str(home)}
+
+            # Canary 1: --data-dir under pre-existing 0o755 parent must NOT chmod parent (fresh or --repair)
+            r_fresh = subprocess.run(
+                ["sh", str(installer), "--user", "--profile", "observational", "--data-dir", str(explicit_data)],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(0, r_fresh.returncode, r_fresh.stderr)
+            self.assertEqual(0o755, shared_parent.stat().st_mode & 0o777)
+            self.assertEqual(0o700, explicit_data.stat().st_mode & 0o777)
+            r_rep = subprocess.run(
+                ["sh", str(installer), "--user", "--profile", "tactical", "--repair", "--data-dir", str(explicit_data)],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(0, r_rep.returncode, r_rep.stderr)
+            self.assertEqual(0o755, shared_parent.stat().st_mode & 0o777)
+            plugin_dir = home / "plugins/esra-agents"
+            self.assertEqual(os.path.abspath(str(explicit_data)), json.loads((plugin_dir / "esra-profile.json").read_text())["data_dir"])
+
+            # Verify installed plugin executes against explicit --data-dir despite competing env
+            spec = importlib.util.spec_from_file_location("esra_hermes_explicit_data", plugin_dir / "__init__.py")
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            wrong_data = root / "wrong-env-data"
+            with patch.dict(os.environ, {"ESRA_DATA_DIR": str(wrong_data)}, clear=False):
+                ctx = FakeContext(root / "exp-state", home / "skills")
+                mod.register(ctx)
+                ctx.hooks["on_session_start"](session_id="explicit-dd-1", model="m", platform="cli")
+            self.assertTrue((explicit_data / "events.jsonl").is_file())
+            self.assertFalse(wrong_data.exists())
+
+            # Canary 2: hardlinked joker-config.json must fail closed without touching victim inode mode/content
+            victim = root / "victim.txt"
+            victim.write_text('{"victim": true}\n')
+            os.chmod(victim, 0o644)
+            cfg = explicit_data / "joker-config.json"
+            cfg.unlink()
+            os.link(victim, cfg)
+            r_link = subprocess.run(
+                ["sh", str(installer), "--user", "--profile", "tactical", "--repair", "--data-dir", str(explicit_data)],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertNotEqual(0, r_link.returncode)
+            self.assertEqual(0o644, victim.stat().st_mode & 0o777)
+            self.assertEqual('{"victim": true}\n', victim.read_text())
 
 
 if __name__ == "__main__":

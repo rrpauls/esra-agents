@@ -28,9 +28,9 @@ MAX_JOKER_CALLS = 2
 MAX_SCOPES = 128
 DEFAULT_SCOPE_THRESHOLD = 4
 UI_SUFFIXES = {".css", ".scss", ".sass", ".html", ".jsx", ".tsx", ".svelte", ".vue", ".swift", ".xaml"}
-EDIT_TOOLS = {"edit", "edit_file", "write", "write_file", "multiedit", "apply_patch", "replace", "writefile", "replace_file_content"}
-READ_TOOLS = {"read", "grep", "glob", "search", "read_file", "view_file", "grep_search", "web_search"}
-EXPLORE_TOOLS = READ_TOOLS | {"ls", "find", "find_by_name", "list_dir", "bash", "run_code", "run_command"}
+EDIT_TOOLS = {"edit", "edit_file", "write", "write_file", "multiedit", "apply_patch", "patch", "replace", "writefile", "replace_file_content"}
+READ_TOOLS = {"read", "grep", "glob", "search", "search_files", "read_file", "read_terminal", "skill_view", "skills_list", "view_file", "grep_search", "web_search", "web_extract"}
+EXPLORE_TOOLS = READ_TOOLS | {"ls", "find", "find_by_name", "list_dir", "bash", "run_code", "run_command", "terminal"}
 VOLATILE_RESULT_KEYS = frozenset({
     "timing", "task_id", "child_tool_call_id", "parent_tool_call_id",
     "rawOutputPath", "fullOutputPath", "commandTimerStartedAt", "commandDeadlineAt",
@@ -110,6 +110,9 @@ def _parse_json_dict(raw: object) -> dict:
     if not stripped:
         return {}
     candidates = [stripped]
+    first_newline = stripped.find("\n")
+    if first_newline != -1:
+        candidates.append(stripped[:first_newline].strip())
     last_newline = stripped.rfind("\n{")
     if last_newline != -1:
         candidates.append(stripped[last_newline + 1:])
@@ -181,8 +184,8 @@ def _is_read_only_shell(command: object) -> bool:
 
 
 def _apply_patch_scopes(inputs: dict, workspace: object) -> list[tuple[str, bool]]:
-    command = inputs.get("command")
-    if not isinstance(command, str) or "*** Begin Patch" not in command:
+    command = inputs.get("command") or inputs.get("patch")
+    if not isinstance(command, str) or ("*** Begin Patch" not in command and not CODEX_PATCH_PATH_RE.search(command)):
         return []
     scopes: list[tuple[str, bool]] = []
     for raw_path in CODEX_PATCH_PATH_RE.findall(command)[:MAX_SCOPES]:
@@ -200,8 +203,10 @@ def _extract_result_signals(tool: str, result: object, event: dict, state: dict)
     is_codex_bash = host == "openai" and tool == "bash"
     is_codex_patch = host == "openai" and tool == "apply_patch"
     is_agy_cmd = host == "antigravity" and tool == "run_command"
-    raw_text = result if ((is_mcode_exec or is_codex_bash or is_codex_patch or is_agy_cmd) and isinstance(result, str)) else ""
-    result_fields = result if isinstance(result, dict) else (_parse_json_dict(raw_text) if is_run_code else {})
+    is_hermes_exec = host == "hermes" and tool == "terminal"
+    is_hermes_edit = host == "hermes" and tool in {"write_file", "patch"}
+    raw_text = result if ((is_mcode_exec or is_codex_bash or is_codex_patch or is_agy_cmd or is_hermes_exec or is_hermes_edit) and isinstance(result, str)) else ""
+    result_fields = result if isinstance(result, dict) else (_parse_json_dict(raw_text) if (is_run_code or is_hermes_exec or is_hermes_edit) else {})
     content_text = _content_text(result_fields) if is_mcode_exec else ""
     # Only run_code wraps a JSON {out, code} return envelope; bash stdout is arbitrary command output.
     embedded = _parse_json_dict(content_text) if is_run_code else {}
@@ -319,6 +324,10 @@ def _extract_result_signals(tool: str, result: object, event: dict, state: dict)
             fallback_text = proc_out.get("stdout") or content_text or raw_text
             if isinstance(fallback_text, str) and fallback_text.strip():
                 error_text = fallback_text
+        elif is_hermes_exec:
+            fallback_text = result_fields.get("output") or raw_text
+            if isinstance(fallback_text, str) and fallback_text.strip():
+                error_text = fallback_text
         elif (is_codex_bash or is_codex_patch or is_agy_cmd) and raw_text.strip():
             error_text = re.sub(r"\bin \d+(?:\.\d+)?m?s\b", "in <time>", raw_text)
 
@@ -362,6 +371,10 @@ def _extract_result_signals(tool: str, result: object, event: dict, state: dict)
                 explore_payload = result
         elif result:
             explore_payload = result
+    elif is_hermes_exec and not failed and result:
+        candidate = result_fields.get("output") if isinstance(result_fields, dict) and "output" in result_fields else raw_text
+        if isinstance(candidate, str) and candidate.strip():
+            explore_payload = candidate
     elif is_mcode_exec and not failed and result and not all_children_observed:
         # Hash deterministic output only so timestamps/task IDs do not mask no-delta loops.
         candidate = (embedded or (result_fields.get("out") if is_run_code else None)
@@ -399,7 +412,7 @@ def _observe(state: dict, event: dict) -> dict:
         or inputs.get("filePath")
         or inputs.get("Path")
     )
-    patch_scopes = _apply_patch_scopes(inputs, event.get("workspace")) if tool == "apply_patch" else []
+    patch_scopes = _apply_patch_scopes(inputs, event.get("workspace")) if tool in {"apply_patch", "patch"} else []
     scope = _scope(target, event.get("workspace")) or (patch_scopes[0] if patch_scopes else None)
     scope_hash = scope[0] if scope else None
     edit = event.get("edited") is True or tool in EDIT_TOOLS
@@ -648,7 +661,7 @@ def process_hook(host: str, payload: dict, base: Path, *, mode: str = "observati
     identity = _identity(event)
     name = event["event"]
     allowed_events = {"session_start", "pre_tool", "post_tool", "pre_stop"}
-    if host == "antigravity":
+    if host in {"antigravity", "hermes"}:
         allowed_events.add("user_prompt")
     if not identity or name not in allowed_events:
         return {}
@@ -673,7 +686,7 @@ def process_hook(host: str, payload: dict, base: Path, *, mode: str = "observati
             state["primed"] = True
             store.save(key, state)
             return {"kind": "prime"}
-        if host == "antigravity" and name == "user_prompt":
+        if host in {"antigravity", "hermes"} and name == "user_prompt":
             pending = [msg for msg in state["pending_injections"] if isinstance(msg, str) and msg.strip()]
             if not pending:
                 return {}
@@ -714,7 +727,11 @@ def process_hook(host: str, payload: dict, base: Path, *, mode: str = "observati
                 if kind == "stall_breaker":
                     state["steps_without_delta"] = 0
                 state["last_verdict"] = decision["verdict"]
-        if host == "antigravity" and name in {"pre_tool", "post_tool"} and decision.get("verdict") in {"MISS", "ESCALATE"}:
+        should_queue = (
+            (host == "antigravity" and name in {"pre_tool", "post_tool"})
+            or (host == "hermes" and (name == "pre_tool" or (name == "post_tool" and event.get("native_event") != "transform_tool_result")))
+        )
+        if should_queue and decision.get("verdict") in {"MISS", "ESCALATE"}:
             queued = _decision_message(decision)
             if queued not in state["pending_injections"]:
                 _ring(state["pending_injections"], queued, 4)
@@ -737,7 +754,19 @@ def _decision_message(decision: dict) -> str:
 
 
 def format_host_output(host: str, event: str | None, decision: dict) -> dict:
-    if host not in {"minimax", "openai", "antigravity"} or not decision or decision.get("mode") == "observational":
+    if host not in {"minimax", "openai", "antigravity", "hermes"} or not decision or decision.get("mode") == "observational":
+        return {}
+    if host == "hermes":
+        if event == "user_prompt" and decision.get("kind") == "deliver_notices":
+            messages = [m for m in decision.get("messages", []) if isinstance(m, str) and m.strip()]
+            return {"context": "\n\n".join(messages)} if messages else {}
+        if decision.get("verdict") not in {"MISS", "ESCALATE"}:
+            return {}
+        question = _decision_message(decision)
+        if event == "post_tool":
+            return {"append_text": question}
+        if event == "pre_stop" and not decision.get("stop_hook_active"):
+            return {"action": "continue", "message": question}
         return {}
     if host == "antigravity":
         if event == "session_start" and decision.get("kind") == "prime":

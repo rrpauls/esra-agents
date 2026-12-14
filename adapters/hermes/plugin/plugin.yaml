@@ -8,12 +8,22 @@ license: Apache-2.0
 homepage: https://github.com/rrpauls/esra-agents
 tags: [esra, autonomous-agents, self-correction, skills]
 hooks:
+  - on_session_start
+  - pre_llm_call
+  - pre_tool_call
+  - transform_tool_result
   - post_tool_call
+  - pre_verify
   - post_llm_call
   - on_session_end
   - on_skill_lifecycle
 provides_hooks:
+  - on_session_start
+  - pre_llm_call
+  - pre_tool_call
+  - transform_tool_result
   - post_tool_call
+  - pre_verify
   - post_llm_call
   - on_session_end
   - on_skill_lifecycle
@@ -22,3 +32,5 @@ provides_tools:
 config_schema:
   state_dir: {type: str, default: "", description: "Private ESRA controller state directory"}
   agent_id: {type: str, default: "default", description: "Stable local agent identifier"}
+  profile: {type: str, default: "observational", description: "ESRA lifecycle profile: observational or tactical"}
+  data_dir: {type: str, default: "", description: "Optional ESRA lifecycle and Joker state directory override"}
