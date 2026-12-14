@@ -1,0 +1,18 @@
+{
+  "host": "opencode",
+  "default_home": "~/.config/opencode",
+  "plugin_path": "plugin/esra-agents.js",
+  "runtime_path": "esra-runtime",
+  "skills_path": "skills",
+  "joker_config_path": "esra/joker-config.json",
+  "native_lifecycle_hook": true,
+  "minimum_host_version": "2.4.0",
+  "hooks": [
+    "session.execution.started",
+    "session.prompt",
+    "tool.execute.before",
+    "tool.execute.after",
+    "session.execution.succeeded",
+    "session.execution.failed"
+  ]
+}

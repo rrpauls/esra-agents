@@ -31,7 +31,7 @@ from scripts.validate_distributions import validate
 
 HOSTS = {"codex": "openai", "claude": "claude", "grok": "claude",
          "hermes": "hermes", "openclaw": "openclaw", "antigravity": "antigravity",
-         "minimax-code": "minimax-code"}
+         "minimax-code": "minimax-code", "opencode": "opencode"}
 
 
 def profile_env(profile: Path) -> dict[str, str]:
@@ -41,10 +41,13 @@ def profile_env(profile: Path) -> dict[str, str]:
                 "CODEX_HOME": str(profile / ".codex"), "CLAUDE_CONFIG_DIR": str(profile / ".claude"),
                 "HERMES_HOME": str(profile / ".hermes"), "OPENCLAW_STATE_DIR": str(profile / ".openclaw"),
                 "OPENCLAW_CONFIG_PATH": str(profile / ".openclaw/openclaw.json"),
+                "OPENCODE_CONFIG_HOME": str(profile / ".config/opencode"),
                 "XDG_CONFIG_HOME": str(profile / ".config"), "XDG_CACHE_HOME": str(profile / ".cache"),
+                "XDG_DATA_HOME": str(profile / ".local/share"), "XDG_STATE_HOME": str(profile / ".local/state"),
                 "PYTHONDONTWRITEBYTECODE": "1", "GIT_TERMINAL_PROMPT": "0",
                 "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull})
-    for name in (".codex", ".claude", ".hermes", ".openclaw", ".grok", ".minimax", ".minimax-code", ".config", ".cache"):
+    for name in (".codex", ".claude", ".hermes", ".openclaw", ".grok", ".minimax", ".minimax-code",
+                 ".config", ".config/opencode", ".cache", ".local/share", ".local/state"):
         (profile / name).mkdir(parents=True, exist_ok=True)
     return env
 
@@ -242,6 +245,10 @@ def commands(host: str, cli: str, plugin: Path, *, install: bool, source: str | 
         return [["/bin/sh", str(plugin / "adapters/minimax-code/install.sh"), "--user"],
                 ["/bin/sh", str(plugin / "adapters/minimax-code/install.sh"), "--user", "--profile", "tactical", "--repair"],
                 [cli, "--version"]]
+    if host == "opencode" and install:
+        return [["/bin/sh", str(plugin / "adapters/opencode/install.sh"), "--user"],
+                ["/bin/sh", str(plugin / "adapters/opencode/install.sh"), "--user", "--profile", "tactical", "--repair"],
+                [cli, "--version"]]
     return []
 
 
@@ -283,6 +290,10 @@ def main() -> int:
                 cli = args.hermes_cli if host == "hermes" and args.hermes_cli else shutil.which(
                     "mcode" if host == "minimax-code" else "agy" if host == "antigravity" else host
                 )
+                if not cli and host == "opencode":
+                    candidate = Path.home() / ".opencode/bin/opencode"
+                    if candidate.is_file():
+                        cli = str(candidate)
                 if not cli:
                     results.append({"host": host, "status": "SKIPPED", "detail": "host CLI unavailable"})
                     continue

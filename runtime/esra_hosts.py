@@ -20,16 +20,17 @@ HOSTS = {
     "openclaw": ((), "OPENCLAW_STATE_DIR", (".openclaw", "esra")),
     "antigravity": (("PLUGIN_DATA",), None, (".gemini", "antigravity", "esra")),
     "minimax": (("MINIMAX_HOOKS_DATA", "PLUGIN_DATA"), None, (".minimax", "esra")),
+    "opencode": (("OPENCODE_PLUGIN_DATA",), "OPENCODE_CONFIG_HOME", (".config", "opencode", "esra")),
 }
 
 EVENTS = {
-    "session_start": ("SessionStart", "on_session_start"),
-    "user_prompt": ("UserPromptSubmit", "PreInvocation", "before_prompt_build", "pre_llm_call"),
-    "pre_tool": ("PreToolUse", "pre_tool_call", "before_tool_call"),
-    "post_tool": ("PostToolUse", "PostToolUseFailure", "post_tool_call", "after_tool_call", "transform_tool_result"),
+    "session_start": ("SessionStart", "on_session_start", "session.execution.started", "session.created"),
+    "user_prompt": ("UserPromptSubmit", "PreInvocation", "before_prompt_build", "pre_llm_call", "session.prompt"),
+    "pre_tool": ("PreToolUse", "pre_tool_call", "before_tool_call", "tool.execute.before"),
+    "post_tool": ("PostToolUse", "PostToolUseFailure", "post_tool_call", "after_tool_call", "transform_tool_result", "tool.execute.after"),
     "post_invocation": ("PostInvocation", "post_llm_call"),
     "pre_stop": ("Stop", "PreStop", "pre_verify"),
-    "session_end": ("SessionEnd", "on_session_end"),
+    "session_end": ("SessionEnd", "on_session_end", "session.execution.succeeded", "session.execution.failed", "session.idle"),
     "skill_lifecycle": ("on_skill_lifecycle",),
 }
 EVENT_NAMES = {
@@ -46,11 +47,23 @@ def _host_home(variable: str, default: str) -> Path:
     return Path(value).expanduser() if value else Path.home() / default
 
 
+def _opencode_root() -> Path:
+    configured = os.environ.get("OPENCODE_CONFIG_HOME")
+    if configured:
+        return Path(configured).expanduser()
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    if xdg:
+        return Path(xdg).expanduser() / "opencode"
+    return Path.home() / ".config" / "opencode"
+
+
 def resolve_data_dir(host: str, override: str | None = None) -> Path:
     variables, home_variable, default = HOSTS[host]
     raw = override or next((os.environ[key] for key in ("ESRA_DATA_DIR", *variables) if os.environ.get(key)), None)
     if raw:
         path = Path(raw).expanduser()
+    elif host == "opencode":
+        path = _opencode_root() / "esra"
     elif home_variable:
         path = _host_home(home_variable, default[0]).joinpath(*default[1:])
     else:
@@ -63,6 +76,8 @@ def resolve_data_dir(host: str, override: str | None = None) -> Path:
 def resolve_controller_dir(host: str, data_dir: Path) -> Path:
     """Resolve the installed Controller location without creating it."""
     _, home_variable, default = HOSTS[host]
+    if host == "opencode":
+        return _opencode_root() / "esra-controller"
     root = _host_home(home_variable, default[0]) if home_variable else data_dir.parent
     return root / "esra-controller"
 
@@ -83,6 +98,8 @@ def normalize_hook_event(host: str, payload: dict, event_override: str | None = 
         or payload.get("toolUseId")
         or payload.get("toolCallId")
         or payload.get("tool_call_id")
+        or payload.get("callID")
+        or (payload.get("id") if event in {"pre_tool", "post_tool"} else None)
         or tool_call.get("id")
     )
     tool_result = None
@@ -112,10 +129,13 @@ def normalize_hook_event(host: str, payload: dict, event_override: str | None = 
             passthrough["stop_hook_active"] = payload["attempt"] > 0
     status = payload.get("status")
     status_failed = isinstance(status, str) and status.casefold() in {"error", "failed", "blocked"}
+    raw_error = payload.get("error")
+    if isinstance(raw_error, dict):
+        raw_error = raw_error.get("message") or raw_error.get("name") or raw_error.get("_tag")
     return {
         "event": event,
         "native_event": native if event else None,
-        "session_id": payload.get("session_id") or payload.get("sessionId") or payload.get("conversationId"),
+        "session_id": payload.get("session_id") or payload.get("sessionId") or payload.get("sessionID") or payload.get("conversationId"),
         "root_task_id": (
             payload.get("root_task_id")
             or payload.get("rootTaskId")
@@ -129,10 +149,16 @@ def normalize_hook_event(host: str, payload: dict, event_override: str | None = 
         "workspace": workspace,
         "correlation_id": payload.get("correlation_id") or payload.get("correlationId"),
         "esra_generated": payload.get("esra_generated") is True,
-        "tool_name": payload.get("tool_name") or payload.get("toolName") or tool_call.get("name"),
-        "tool_input": payload.get("tool_input") or payload.get("toolInput") or payload.get("args") or tool_call.get("args"),
+        "tool_name": payload.get("tool_name") or payload.get("toolName") or payload.get("tool") or tool_call.get("name"),
+        "tool_input": (
+            payload.get("tool_input")
+            or payload.get("toolInput")
+            or payload.get("args")
+            or (payload.get("input") if isinstance(payload.get("input"), dict) else None)
+            or tool_call.get("args")
+        ),
         "tool_result": tool_result,
-        "failed": folded == "posttoolusefailure" or payload.get("failed") is True or status_failed,
-        "error": payload.get("error") or payload.get("error_message"),
+        "failed": folded in {"posttoolusefailure", "session.execution.failed"} or payload.get("failed") is True or status_failed,
+        "error": raw_error or payload.get("error_message"),
         **passthrough,
     }

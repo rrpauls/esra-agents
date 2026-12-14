@@ -126,6 +126,19 @@
         "VERSION"
       ]
     },
+    "esra-agents-opencode.zip": {
+      "kind": "plugin",
+      "root": "esra-agents-opencode",
+      "required_files": [
+        "adapters/opencode/plugin.js",
+        "adapters/opencode/joker-config.example.json",
+        "adapters/opencode/adapter.json",
+        "adapters/opencode/install.sh",
+        "runtime/esra_joker.py",
+        "runtime/esra_runtime.py",
+        "VERSION"
+      ]
+    },
     "esra-agents-skills.zip": {
       "kind": "gemini-skills",
       "root": "",
@@ -507,6 +520,31 @@
       "verification_status": "live-verified on mcode 0.8.8 (fresh install, --repair, observational & tactical PTC/bash hooks, privacy & 0700/0600)",
       "sources": [
         "https://platform.minimax.io/docs/guides/minimax-code"
+      ],
+      "immutable_update_mode": "pinned",
+      "archive_update_mode": "manual-replace"
+    },
+    {
+      "id": "opencode",
+      "host": "OpenCode",
+      "surface": "OpenCode v2 CLI",
+      "artifact": "esra-agents-opencode.zip",
+      "installation_modes": [
+        "local-path",
+        "release-zip",
+        "git"
+      ],
+      "preferred_installation_mode": "local-path",
+      "stable_update_mode": "manual-replace",
+      "edge_update_mode": "manual-replace",
+      "immutable_install_mode": "tag-or-sha",
+      "hook_capability": "native",
+      "runtime_capability": "local",
+      "required_manifest": "adapters/opencode/adapter.json",
+      "external_publication_requirement": "none",
+      "verification_status": "inline stall-breaker (tool.execute.after), session.prompt notices, observational lifecycle, and --repair verified on opencode v2.4.2; pre-stop audit unsupported in v2 plugin API",
+      "sources": [
+        "https://opencode.ai/docs/plugins"
       ],
       "immutable_update_mode": "pinned",
       "archive_update_mode": "manual-replace"

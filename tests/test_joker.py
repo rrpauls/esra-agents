@@ -50,7 +50,7 @@ class JokerTests(unittest.TestCase):
         )
 
     def test_registry_and_canonical_names(self):
-        self.assertEqual(("openai", "claude", "grok", "hermes", "openclaw", "antigravity", "minimax"), tuple(HOSTS))
+        self.assertEqual(("openai", "claude", "grok", "hermes", "openclaw", "antigravity", "minimax", "opencode"), tuple(HOSTS))
         for host, field, original, canonical in (
             ("openai", "hook_event_name", "UserPromptSubmit", "user_prompt"),
             ("claude", "hook_event_name", "PreToolUse", "pre_tool"),
@@ -60,6 +60,8 @@ class JokerTests(unittest.TestCase):
             ("antigravity", "event", "PreInvocation", "user_prompt"),
             ("minimax", "hookEventName", "SessionStart", "session_start"),
             ("minimax", "hookEventName", "Stop", "pre_stop"),
+            ("opencode", "hook_event_name", "tool.execute.after", "post_tool"),
+            ("opencode", "hook_event_name", "session.prompt", "user_prompt"),
             ("minimax", "hookEventName", "SessionEnd", "session_end"),
         ):
             with self.subTest(host=host, original=original):
@@ -880,6 +882,69 @@ class JokerTests(unittest.TestCase):
         self.assertEqual({}, joker.process_hook("hermes", {**fail_base, "tool_call_id": "id_1"}, base, mode="tactical", config_path=config_path))
         beat1 = joker.process_hook("hermes", {**fail_base, "tool_call_id": "id_2"}, base, mode="tactical", config_path=config_path)
         self.assertEqual("MISS", beat1["verdict"])
+
+    def test_opencode_shell_exit_tool_errors_and_deferred_prompt(self):
+        oc_session = "ses_opencode_test_1"
+        base = self.base
+        config_path = base / "joker-config.json"
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(json.dumps({
+            "allow_network_joker": False,
+            "max_joker_calls": 2,
+            "changed_scope_threshold": 4,
+        }))
+
+        joker.process_hook("opencode", {"hook_event_name": "session.execution.started", "sessionID": oc_session}, base, mode="tactical")
+
+        # Repeated identical shell read-only outputs ignore wallTimeSeconds jitter and hit Beat 1 MISS
+        for idx in range(4):
+            res = joker.process_hook(
+                "opencode",
+                {
+                    "hook_event_name": "tool.execute.after",
+                    "sessionID": oc_session,
+                    "callID": f"oc_read_{idx}",
+                    "tool": "shell",
+                    "input": {"command": "cat file.py"},
+                    "status": "completed",
+                    "result": {
+                        "output": {"exitCode": 0, "wallTimeSeconds": 0.1 + idx, "output": "same text\n"},
+                        "content": [{"type": "text", "text": "same text\n"}, {"type": "text", "text": "Exit code: 0"}],
+                        "metadata": {"exit": 0},
+                    },
+                },
+                base, mode="tactical", config_path=config_path,
+            )
+            if idx < 3:
+                self.assertEqual({}, res)
+            else:
+                self.assertEqual("MISS", res["verdict"])
+                out = joker.format_host_output("opencode", "post_tool", res)
+                self.assertIn("R1 Local", out["append_text"])
+
+        # Tool error without result.content (status="error") queues notice for session.prompt
+        sess2 = "ses_opencode_test_2"
+        joker.process_hook("opencode", {"hook_event_name": "session.execution.started", "sessionID": sess2}, base, mode="tactical")
+        for idx in range(2):
+            joker.process_hook(
+                "opencode",
+                {
+                    "hook_event_name": "tool.execute.after",
+                    "sessionID": sess2,
+                    "callID": f"oc_err_{idx}",
+                    "tool": "write",
+                    "input": {"path": "src/ui.css", "content": "a{}"},
+                    "status": "error",
+                    "error": {"_tag": "Tool.Error", "message": "Invalid arguments"},
+                },
+                base, mode="tactical", config_path=config_path,
+            )
+        prompt_dec = joker.process_hook(
+            "opencode", {"hook_event_name": "session.prompt", "sessionID": sess2}, base, mode="tactical",
+        )
+        prompt_out = joker.format_host_output("opencode", "user_prompt", prompt_dec)
+        self.assertIn("R1 Local", prompt_out["prompt_append"])
+        self.assertEqual({}, joker.process_hook("opencode", {"hook_event_name": "session.prompt", "sessionID": sess2}, base, mode="tactical"))
 
 
 if __name__ == "__main__":

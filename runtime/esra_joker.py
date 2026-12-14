@@ -29,8 +29,8 @@ MAX_SCOPES = 128
 DEFAULT_SCOPE_THRESHOLD = 4
 UI_SUFFIXES = {".css", ".scss", ".sass", ".html", ".jsx", ".tsx", ".svelte", ".vue", ".swift", ".xaml"}
 EDIT_TOOLS = {"edit", "edit_file", "write", "write_file", "multiedit", "apply_patch", "patch", "replace", "writefile", "replace_file_content"}
-READ_TOOLS = {"read", "grep", "glob", "search", "search_files", "read_file", "read_terminal", "skill_view", "skills_list", "view_file", "grep_search", "web_search", "web_extract"}
-EXPLORE_TOOLS = READ_TOOLS | {"ls", "find", "find_by_name", "list_dir", "bash", "run_code", "run_command", "terminal"}
+READ_TOOLS = {"read", "grep", "glob", "search", "search_files", "read_file", "read_terminal", "skill_view", "skills_list", "view_file", "grep_search", "web_search", "web_extract", "websearch", "webfetch"}
+EXPLORE_TOOLS = READ_TOOLS | {"ls", "find", "find_by_name", "list_dir", "bash", "run_code", "run_command", "terminal", "shell", "execute"}
 VOLATILE_RESULT_KEYS = frozenset({
     "timing", "task_id", "child_tool_call_id", "parent_tool_call_id",
     "rawOutputPath", "fullOutputPath", "commandTimerStartedAt", "commandDeadlineAt",
@@ -205,9 +205,12 @@ def _extract_result_signals(tool: str, result: object, event: dict, state: dict)
     is_agy_cmd = host == "antigravity" and tool == "run_command"
     is_hermes_exec = host == "hermes" and tool == "terminal"
     is_hermes_edit = host == "hermes" and tool in {"write_file", "patch"}
+    is_opencode_exec = host == "opencode" and tool in {"shell", "execute"}
     raw_text = result if ((is_mcode_exec or is_codex_bash or is_codex_patch or is_agy_cmd or is_hermes_exec or is_hermes_edit) and isinstance(result, str)) else ""
     result_fields = result if isinstance(result, dict) else (_parse_json_dict(raw_text) if (is_run_code or is_hermes_exec or is_hermes_edit) else {})
-    content_text = _content_text(result_fields) if is_mcode_exec else ""
+    content_text = _content_text(result_fields) if (is_mcode_exec or is_opencode_exec) else ""
+    oc_out_dict = result_fields.get("output") if (is_opencode_exec and isinstance(result_fields.get("output"), dict)) else {}
+    oc_meta_dict = result_fields.get("metadata") if (is_opencode_exec and isinstance(result_fields.get("metadata"), dict)) else {}
     # Only run_code wraps a JSON {out, code} return envelope; bash stdout is arbitrary command output.
     embedded = _parse_json_dict(content_text) if is_run_code else {}
     details = result_fields.get("details") if (is_mcode_exec and isinstance(result_fields.get("details"), dict)) else {}
@@ -274,6 +277,14 @@ def _extract_result_signals(tool: str, result: object, event: dict, state: dict)
             _int_value(proc_out.get("exitCode")),
             _int_value(proc_out.get("exit_code")),
         )
+    elif is_opencode_exec:
+        outer_code_candidates = (
+            _int_value(oc_out_dict.get("exitCode")),
+            _int_value(oc_out_dict.get("exit_code")),
+            _int_value(oc_meta_dict.get("exit")),
+            _int_value(oc_meta_dict.get("exitCode")),
+            _int_value(result_fields.get("exit_code")),
+        )
     else:
         outer_code_candidates = (_int_value(result_fields.get("exit_code")), codex_patch_code, agy_cmd_code)
     outer_exit_code = next((code for code in outer_code_candidates if code is not None), None)
@@ -328,6 +339,10 @@ def _extract_result_signals(tool: str, result: object, event: dict, state: dict)
             fallback_text = result_fields.get("output") or raw_text
             if isinstance(fallback_text, str) and fallback_text.strip():
                 error_text = fallback_text
+        elif is_opencode_exec:
+            fallback_text = oc_out_dict.get("output") or result_fields.get("output") or content_text
+            if isinstance(fallback_text, str) and fallback_text.strip():
+                error_text = fallback_text
         elif (is_codex_bash or is_codex_patch or is_agy_cmd) and raw_text.strip():
             error_text = re.sub(r"\bin \d+(?:\.\d+)?m?s\b", "in <time>", raw_text)
 
@@ -373,6 +388,12 @@ def _extract_result_signals(tool: str, result: object, event: dict, state: dict)
             explore_payload = result
     elif is_hermes_exec and not failed and result:
         candidate = result_fields.get("output") if isinstance(result_fields, dict) and "output" in result_fields else raw_text
+        if isinstance(candidate, str) and candidate.strip():
+            explore_payload = candidate
+    elif is_opencode_exec and not failed and result:
+        candidate = oc_out_dict.get("output") if oc_out_dict else (
+            result_fields.get("output") if isinstance(result_fields.get("output"), str) else content_text
+        )
         if isinstance(candidate, str) and candidate.strip():
             explore_payload = candidate
     elif is_mcode_exec and not failed and result and not all_children_observed:
@@ -661,7 +682,7 @@ def process_hook(host: str, payload: dict, base: Path, *, mode: str = "observati
     identity = _identity(event)
     name = event["event"]
     allowed_events = {"session_start", "pre_tool", "post_tool", "pre_stop"}
-    if host in {"antigravity", "hermes"}:
+    if host in {"antigravity", "hermes", "opencode"}:
         allowed_events.add("user_prompt")
     if not identity or name not in allowed_events:
         return {}
@@ -686,7 +707,7 @@ def process_hook(host: str, payload: dict, base: Path, *, mode: str = "observati
             state["primed"] = True
             store.save(key, state)
             return {"kind": "prime"}
-        if host in {"antigravity", "hermes"} and name == "user_prompt":
+        if host in {"antigravity", "hermes", "opencode"} and name == "user_prompt":
             pending = [msg for msg in state["pending_injections"] if isinstance(msg, str) and msg.strip()]
             if not pending:
                 return {}
@@ -727,9 +748,12 @@ def process_hook(host: str, payload: dict, base: Path, *, mode: str = "observati
                 if kind == "stall_breaker":
                     state["steps_without_delta"] = 0
                 state["last_verdict"] = decision["verdict"]
+        oc_result = event.get("tool_result")
+        oc_inline = isinstance(oc_result, dict) and isinstance(oc_result.get("content"), list)
         should_queue = (
             (host == "antigravity" and name in {"pre_tool", "post_tool"})
             or (host == "hermes" and (name == "pre_tool" or (name == "post_tool" and event.get("native_event") != "transform_tool_result")))
+            or (host == "opencode" and (name == "pre_tool" or (name == "post_tool" and not oc_inline)))
         )
         if should_queue and decision.get("verdict") in {"MISS", "ESCALATE"}:
             queued = _decision_message(decision)
@@ -754,7 +778,17 @@ def _decision_message(decision: dict) -> str:
 
 
 def format_host_output(host: str, event: str | None, decision: dict) -> dict:
-    if host not in {"minimax", "openai", "antigravity", "hermes"} or not decision or decision.get("mode") == "observational":
+    if host not in {"minimax", "openai", "antigravity", "hermes", "opencode"} or not decision or decision.get("mode") == "observational":
+        return {}
+    if host == "opencode":
+        if event == "user_prompt" and decision.get("kind") == "deliver_notices":
+            messages = [m for m in decision.get("messages", []) if isinstance(m, str) and m.strip()]
+            return {"prompt_append": "\n\n".join(messages)} if messages else {}
+        if decision.get("verdict") not in {"MISS", "ESCALATE"}:
+            return {}
+        question = _decision_message(decision)
+        if event == "post_tool":
+            return {"append_text": question}
         return {}
     if host == "hermes":
         if event == "user_prompt" and decision.get("kind") == "deliver_notices":

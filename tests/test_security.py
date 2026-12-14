@@ -367,6 +367,110 @@ class FilesystemSecurityTests(unittest.TestCase):
             self.assertEqual(0o644, victim.stat().st_mode & 0o777)
             self.assertEqual('{"victim": true}\n', victim.read_text())
 
+    def test_opencode_installer_repair_parent_mode_and_hardlinks(self):
+        installer = build_distributions.ROOT / "adapters/opencode/install.sh"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            cfg_home = root / "cfg-opencode"
+            shared_parent = root / "shared-parent"
+            explicit_data = shared_parent / "oc-data"
+            cfg_home.mkdir()
+            shared_parent.mkdir(mode=0o755)
+            os.chmod(shared_parent, 0o755)
+            env = {**os.environ, "OPENCODE_CONFIG_HOME": str(cfg_home)}
+
+            # Fresh --user observational + explicit --data-dir preserves 0o755 parent mode
+            r1 = subprocess.run(
+                ["sh", str(installer), "--user", "--profile", "observational", "--data-dir", str(explicit_data)],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(0, r1.returncode, r1.stderr)
+            self.assertEqual(0o755, shared_parent.stat().st_mode & 0o777)
+            self.assertEqual(0o700, explicit_data.stat().st_mode & 0o777)
+            self.assertEqual(0o600, (cfg_home / "plugin/esra-agents.js").stat().st_mode & 0o777)
+            self.assertFalse((explicit_data / "joker-config.json").exists())
+
+            # Re-install without --repair refuses overwrite
+            r_dup = subprocess.run(["sh", str(installer), "--user"], env=env, capture_output=True, text=True)
+            self.assertNotEqual(0, r_dup.returncode)
+
+            # Dirty state + foreign plugin + custom skill + custom joker-config preserved on --repair
+            foreign_plugin = cfg_home / "plugin/other.js"
+            foreign_plugin.write_text("export default { id: 'other', setup() {} };\n")
+            custom_skill = cfg_home / "skills/custom-oc-skill"
+            custom_skill.mkdir()
+            (custom_skill / "SKILL.md").write_text("# Custom\n")
+            stale_rt = cfg_home / "esra-runtime/stale.py"
+            stale_rt.write_text("# stale")
+            os.chmod(cfg_home / "plugin/esra-agents.js", 0o644)
+            custom_cfg = {"mode": "tactical", "allow_network_joker": False, "max_joker_calls": 2, "changed_scope_threshold": 5}
+            (explicit_data / "joker-config.json").write_text(json.dumps(custom_cfg))
+
+            r_rep = subprocess.run(
+                ["sh", str(installer), "--user", "--profile", "tactical", "--repair", "--data-dir", str(explicit_data)],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(0, r_rep.returncode, r_rep.stderr)
+            self.assertEqual(0o755, shared_parent.stat().st_mode & 0o777)
+            self.assertEqual(0o600, (cfg_home / "plugin/esra-agents.js").stat().st_mode & 0o777)
+            self.assertFalse(stale_rt.exists())
+            self.assertTrue(foreign_plugin.is_file())
+            self.assertTrue((custom_skill / "SKILL.md").is_file())
+            self.assertEqual(custom_cfg, json.loads((explicit_data / "joker-config.json").read_text()))
+            self.assertEqual(0o600, (explicit_data / "joker-config.json").stat().st_mode & 0o777)
+
+            # Hardlinked joker-config.json refuses mutation without altering victim inode
+            victim = root / "oc-victim.txt"
+            victim.write_text('{"keep": "victim"}\n')
+            os.chmod(victim, 0o644)
+            (explicit_data / "joker-config.json").unlink()
+            os.link(victim, explicit_data / "joker-config.json")
+            r_hl = subprocess.run(
+                ["sh", str(installer), "--user", "--profile", "tactical", "--repair", "--data-dir", str(explicit_data)],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertNotEqual(0, r_hl.returncode)
+            self.assertEqual(0o644, victim.stat().st_mode & 0o777)
+            self.assertEqual('{"keep": "victim"}\n', victim.read_text())
+
+            # Symlinked destination fails closed
+            linked_root = root / "linked-proj"
+            linked_root.mkdir()
+            (linked_root / ".opencode").symlink_to(root / "shared-parent", target_is_directory=True)
+            r_sym = subprocess.run(
+                ["sh", str(installer), "--project", str(linked_root)],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertNotEqual(0, r_sym.returncode)
+
+            # Overlapping --data-dir inside managed trees or ancestor fails closed and preserves pre-seeded canary state on --repair
+            for bad_data in (
+                cfg_home / "esra-runtime/state",
+                cfg_home / "skills/esra-joker/data",
+                cfg_home / "plugin/data",
+                cfg_home,
+            ):
+                r_bad = subprocess.run(
+                    ["sh", str(installer), "--user", "--profile", "tactical", "--repair", "--data-dir", str(bad_data)],
+                    env=env, capture_output=True, text=True,
+                )
+                self.assertNotEqual(0, r_bad.returncode, f"expected refusal for {bad_data}")
+
+            # Pre-seed canary state inside runtime_dest/state and skills/esra-joker/data, then verify --repair refuses without wiping
+            canary_dir = cfg_home / "esra-runtime/state"
+            canary_dir.mkdir(parents=True)
+            canary_events = canary_dir / "events.jsonl"
+            canary_cfg = canary_dir / "joker-config.json"
+            canary_events.write_text('{"canary":"keep"}\n')
+            canary_cfg.write_text('{"custom":true}\n')
+            r_keep = subprocess.run(
+                ["sh", str(installer), "--user", "--profile", "tactical", "--repair", "--data-dir", str(canary_dir)],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertNotEqual(0, r_keep.returncode)
+            self.assertEqual('{"canary":"keep"}\n', canary_events.read_text())
+            self.assertEqual('{"custom":true}\n', canary_cfg.read_text())
+
 
 if __name__ == "__main__":
     unittest.main()
