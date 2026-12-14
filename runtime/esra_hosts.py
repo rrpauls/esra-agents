@@ -20,16 +20,17 @@ HOSTS = {
     "openclaw": ((), "OPENCLAW_STATE_DIR", (".openclaw", "esra")),
     "antigravity": (("PLUGIN_DATA",), None, (".gemini", "antigravity", "esra")),
     "minimax": (("MINIMAX_HOOKS_DATA", "PLUGIN_DATA"), None, (".minimax", "esra")),
+    "opencode": (("OPENCODE_PLUGIN_DATA",), "OPENCODE_CONFIG_HOME", (".config", "opencode", "esra")),
 }
 
 EVENTS = {
-    "session_start": ("SessionStart", "on_session_start"),
-    "user_prompt": ("UserPromptSubmit", "PreInvocation", "before_prompt_build", "pre_llm_call"),
-    "pre_tool": ("PreToolUse", "pre_tool_call", "before_tool_call"),
-    "post_tool": ("PostToolUse", "PostToolUseFailure", "post_tool_call", "after_tool_call", "transform_tool_result"),
+    "session_start": ("SessionStart", "on_session_start", "session.execution.started", "session.created"),
+    "user_prompt": ("UserPromptSubmit", "PreInvocation", "before_prompt_build", "pre_llm_call", "session.prompt"),
+    "pre_tool": ("PreToolUse", "pre_tool_call", "before_tool_call", "tool.execute.before"),
+    "post_tool": ("PostToolUse", "PostToolUseFailure", "post_tool_call", "after_tool_call", "transform_tool_result", "tool.execute.after"),
     "post_invocation": ("PostInvocation", "post_llm_call"),
     "pre_stop": ("Stop", "PreStop", "pre_verify"),
-    "session_end": ("SessionEnd", "on_session_end"),
+    "session_end": ("SessionEnd", "on_session_end", "session.execution.succeeded", "session.execution.failed", "session.idle"),
     "skill_lifecycle": ("on_skill_lifecycle",),
 }
 EVENT_NAMES = {
@@ -83,6 +84,8 @@ def normalize_hook_event(host: str, payload: dict, event_override: str | None = 
         or payload.get("toolUseId")
         or payload.get("toolCallId")
         or payload.get("tool_call_id")
+        or payload.get("callID")
+        or (payload.get("id") if event in {"pre_tool", "post_tool"} else None)
         or tool_call.get("id")
     )
     tool_result = None
@@ -112,10 +115,13 @@ def normalize_hook_event(host: str, payload: dict, event_override: str | None = 
             passthrough["stop_hook_active"] = payload["attempt"] > 0
     status = payload.get("status")
     status_failed = isinstance(status, str) and status.casefold() in {"error", "failed", "blocked"}
+    raw_error = payload.get("error")
+    if isinstance(raw_error, dict):
+        raw_error = raw_error.get("message") or raw_error.get("name") or raw_error.get("_tag")
     return {
         "event": event,
         "native_event": native if event else None,
-        "session_id": payload.get("session_id") or payload.get("sessionId") or payload.get("conversationId"),
+        "session_id": payload.get("session_id") or payload.get("sessionId") or payload.get("sessionID") or payload.get("conversationId"),
         "root_task_id": (
             payload.get("root_task_id")
             or payload.get("rootTaskId")
@@ -129,10 +135,16 @@ def normalize_hook_event(host: str, payload: dict, event_override: str | None = 
         "workspace": workspace,
         "correlation_id": payload.get("correlation_id") or payload.get("correlationId"),
         "esra_generated": payload.get("esra_generated") is True,
-        "tool_name": payload.get("tool_name") or payload.get("toolName") or tool_call.get("name"),
-        "tool_input": payload.get("tool_input") or payload.get("toolInput") or payload.get("args") or tool_call.get("args"),
+        "tool_name": payload.get("tool_name") or payload.get("toolName") or payload.get("tool") or tool_call.get("name"),
+        "tool_input": (
+            payload.get("tool_input")
+            or payload.get("toolInput")
+            or payload.get("args")
+            or (payload.get("input") if isinstance(payload.get("input"), dict) else None)
+            or tool_call.get("args")
+        ),
         "tool_result": tool_result,
-        "failed": folded == "posttoolusefailure" or payload.get("failed") is True or status_failed,
-        "error": payload.get("error") or payload.get("error_message"),
+        "failed": folded in {"posttoolusefailure", "session.execution.failed"} or payload.get("failed") is True or status_failed,
+        "error": raw_error or payload.get("error_message"),
         **passthrough,
     }

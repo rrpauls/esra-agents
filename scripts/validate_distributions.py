@@ -190,6 +190,16 @@ def validate_package(name: str, archive: ZipFile) -> list[str]:
         installer = archive.getinfo(f"{root}/adapters/minimax-code/install.sh")
         if not ((installer.external_attr >> 16) & 0o111):
             errors.append(f"{name}: adapters/minimax-code/install.sh must be executable")
+    if name == "esra-agents-opencode.zip":
+        for meta_file in ("adapters/opencode/adapter.json", "adapters/opencode/joker-config.example.json"):
+            if not isinstance(json.loads(read(meta_file)), dict):
+                errors.append(f"{name}: {meta_file} must be a JSON object")
+        plugin_js = read("adapters/opencode/plugin.js").decode()
+        if "setup(" not in plugin_js or "esra-agents" not in plugin_js:
+            errors.append(f"{name}: adapters/opencode/plugin.js must export OpenCode v2 setup plugin")
+        installer = archive.getinfo(f"{root}/adapters/opencode/install.sh")
+        if not ((installer.external_attr >> 16) & 0o111):
+            errors.append(f"{name}: adapters/opencode/install.sh must be executable")
     if spec["kind"] == "web":
         allowed = {"plugin.json", ".codex-plugin/plugin.json", "VERSION", "LICENSE", "NOTICE", "INSTALL.md"}
         if any(p[len(root)+1:] not in allowed and not p[len(root)+1:].startswith("skills/") for p in names):

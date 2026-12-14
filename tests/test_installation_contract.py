@@ -117,6 +117,7 @@ class InstallationContractTests(unittest.TestCase):
                 "esra-agents-openai-web.zip",
                 "esra-agents-antigravity.zip",
                 "esra-agents-minimax-code.zip",
+                "esra-agents-opencode.zip",
             ):
                 with ZipFile(dist / name) as archive:
                     self.assertEqual(1, len({p.split("/")[0] for p in archive.namelist()}))
@@ -192,7 +193,7 @@ class InstallationContractTests(unittest.TestCase):
             self.assertNotIn("OPENAI_API_KEY", env)
             self.assertEqual(os.devnull, env["GIT_CONFIG_GLOBAL"])
             self.assertEqual("1", env["GIT_CONFIG_NOSYSTEM"])
-            for host in ("codex", "claude", "grok", "hermes", "openclaw", "antigravity", "minimax-code"):
+            for host in ("codex", "claude", "grok", "hermes", "openclaw", "antigravity", "minimax-code", "opencode"):
                 for command in commands(host, host, root, install=False, source=None):
                     self.assertNotIn("install", command)
                     self.assertNotIn("add", command)
