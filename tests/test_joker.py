@@ -130,6 +130,17 @@ class JokerTests(unittest.TestCase):
         self.assertEqual("MISS", self.hook(**(ERROR | {"event_id": "id-2", "error": " check  failed IN fixture\n"}))["verdict"])
         self.assertEqual(1, self.state()["joker_calls_used"])
 
+    def test_incremental_edits_keep_the_first_beat_for_a_real_scope_return(self):
+        self.assertEqual({}, self.hook(**ERROR))
+        for _ in range(3):
+            self.assertEqual({}, self.hook(edited=True, scope="src/a.py", progress=True))
+        self.assertEqual(0, self.state()["joker_calls_used"])
+
+        self.assertEqual({}, self.hook(edited=True, scope="src/b.py"))
+        decision = self.hook(edited=True, scope="src/a.py")
+        self.assertEqual("oscillating-edit", decision["new_exclusion_zone"]["reason_code"])
+        self.assertEqual(1, self.state()["joker_calls_used"])
+
     def test_no_delta_and_edit_oscillation(self):
         self.assertEqual({}, self.hook())
         self.assertEqual({}, self.hook())
