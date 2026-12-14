@@ -336,13 +336,22 @@ sh adapters/hermes/install.sh --project /path/to/repo --profile tactical
 
 From an extracted `esra-agents-hermes.zip`, run `./install.sh` with the same
 flags (`--user` or `--project <dir>`, `--profile observational|tactical`,
-`--repair`, `--data-dir <dir>`). Without `--repair`, `install.sh` refuses to
-overwrite an existing `~/.hermes/plugins/esra-agents` directory or any symlinked
-path. With `--repair`, ESRA-owned plugin files (`plugin.yaml`, `__init__.py`,
-`review_wakeup.py`, `esra-profile.json`, `runtime/`, `skills/esra-*`) are
-atomically repaired with `0700`/`0600` permissions while preserving user custom
-skills, `$HERMES_HOME/esra/data/joker-config.json`, `events.jsonl`, `joker/`,
-and `esra-controller/` state.
+`--repair`, `--data-dir <dir>`). `install.sh` binds the resolved absolute data directory into
+`esra-profile.json` at install time (`<project>/.hermes/esra/data` for
+`--project`, `${HERMES_HOME:-$HOME/.hermes}/esra/data` for `--user`, or the
+explicit `--data-dir` / install-time `ESRA_DATA_DIR` override). Runtime data
+directory precedence in the Hermes plugin is:
+1. Explicit host plugin config (`plugins.entries.esra-agents.settings.data_dir`);
+2. Installed plugin binding in `esra-profile.json` (`data_dir`);
+3. Runtime `ESRA_DATA_DIR` or `HERMES_HOME/esra/data`.
+
+Without `--repair`, `install.sh` refuses to overwrite an existing
+`plugins/esra-agents` directory or any symlinked path. With `--repair`,
+ESRA-owned plugin files (`plugin.yaml`, `__init__.py`, `review_wakeup.py`,
+`esra-profile.json`, `runtime/`, `skills/esra-*`) are atomically repaired with
+`0700`/`0600` permissions while preserving user custom skills, existing
+`joker-config.json`, `events.jsonl`, `joker/`, and `esra-controller/` state;
+pre-existing parent directories and unrelated files are never chmodded.
 
 Verify plugin registration and Joker status:
 

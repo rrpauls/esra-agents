@@ -201,6 +201,7 @@ check_path "$DATA_DIR"
 
 python3 -I - \
   "$PACKAGE_ROOT" \
+  "$DEFAULT_PACKAGE_ROOT" \
   "$PLUGIN_MANIFEST_SRC" \
   "$PLUGIN_INIT_SRC" \
   "$PLUGIN_WAKEUP_SRC" \
@@ -210,8 +211,7 @@ python3 -I - \
   "$REPAIR" \
   "$PROFILE" \
   "$JOKER_EXAMPLE_SRC" \
-  "$DATA_DIR" \
-  "$DATA_DIR_INPUT" <<'PY'
+  "$DATA_DIR" <<'PY'
 import json
 import os
 import shutil
@@ -222,6 +222,7 @@ from pathlib import Path
 
 (
     package_root_raw,
+    default_package_root_raw,
     manifest_src_raw,
     init_src_raw,
     wakeup_src_raw,
@@ -232,77 +233,110 @@ from pathlib import Path
     profile,
     joker_example_raw,
     data_dir_raw,
-    data_dir_input_raw,
 ) = sys.argv[1:]
 
+package_root = Path(os.path.abspath(package_root_raw))
+default_package_root = Path(os.path.abspath(default_package_root_raw))
+runtime_import_root = (
+    package_root / "runtime"
+    if (package_root / "runtime" / "esra_paths.py").is_file()
+    else default_package_root / "runtime"
+)
+sys.path.insert(0, str(runtime_import_root))
+from esra_paths import refuse_symlink, secure_dir, secure_open  # noqa: E402
+
 repair = repair_raw == "1"
-package_root = Path(package_root_raw)
-manifest_src = Path(manifest_src_raw)
-init_src = Path(init_src_raw)
-wakeup_src = Path(wakeup_src_raw)
-hermes_root = Path(hermes_root_raw)
-plugins_dir = Path(plugins_dir_raw)
-plugin_dest = Path(plugin_dest_raw)
-joker_example = Path(joker_example_raw)
-data_dir = Path(data_dir_raw)
+manifest_src = Path(os.path.abspath(manifest_src_raw))
+init_src = Path(os.path.abspath(init_src_raw))
+wakeup_src = Path(os.path.abspath(wakeup_src_raw))
+hermes_root = Path(os.path.abspath(hermes_root_raw))
+plugins_dir = Path(os.path.abspath(plugins_dir_raw))
+plugin_dest = Path(os.path.abspath(plugin_dest_raw))
+joker_example = Path(os.path.abspath(joker_example_raw))
+data_dir = Path(os.path.abspath(data_dir_raw))
 
 
-def refuse_symlink(path: Path) -> None:
-    if path.is_symlink():
-        raise ValueError(f"refusing symlinked path: {path}")
+def verify_regular_source(path: Path) -> bytes:
+    fd = secure_open(path, os.O_RDONLY)
+    try:
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            return handle.read()
+    finally:
+        os.close(fd)
 
 
-def ensure_dir(path: Path) -> None:
+def verify_tree_clean(root: Path) -> None:
+    refuse_symlink(root)
+    if not root.exists():
+        return
+    if not root.is_dir():
+        raise ValueError(f"expected directory at {root}")
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        current = Path(dirpath)
+        refuse_symlink(current)
+        for name in [*dirnames, *filenames]:
+            entry = current / name
+            if entry.is_symlink() or getattr(entry, "is_junction", lambda: False)():
+                raise ValueError(f"refusing symlinked path: {entry}")
+        for name in filenames:
+            entry = current / name
+            info = os.lstat(entry)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ValueError(f"refusing non-regular or hardlinked file: {entry}")
+
+
+def validate_existing_regular(dst: Path) -> None:
+    refuse_symlink(dst)
+    if dst.exists() or dst.is_symlink():
+        info = os.lstat(dst)
+        if dst.is_dir():
+            raise ValueError(f"expected file destination, found directory: {dst}")
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError(f"refusing non-regular or hardlinked file: {dst}")
+
+
+def ensure_owned_dir(path: Path) -> Path:
+    refuse_symlink(path)
     if path.exists() and not path.is_dir():
-        refuse_symlink(path)
         if not repair:
             raise ValueError(f"expected directory, found non-directory: {path}")
+        info = os.lstat(path)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError(f"refusing non-regular or hardlinked file: {path}")
         path.unlink()
-    for part in (path,):
-        refuse_symlink(part)
-    path.mkdir(mode=0o700, parents=True, exist_ok=True)
-    os.chmod(path, 0o700)
+    return secure_dir(path)
+
+
+def write_bytes_atomic(dst: Path, data: bytes, mode: int = 0o600) -> None:
+    validate_existing_regular(dst)
+    ensure_owned_dir(dst.parent)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{dst.name}.", dir=dst.parent)
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "wb", closefd=False) as handle:
+            handle.write(data)
+        os.close(fd)
+        fd = -1
+        os.replace(tmp_name, dst)
+    finally:
+        if fd != -1:
+            os.close(fd)
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
 
 
 def copy_file_atomic(src: Path, dst: Path, mode: int = 0o600) -> None:
-    refuse_symlink(src)
-    refuse_symlink(dst)
-    if dst.exists() and dst.is_dir():
-        raise ValueError(f"expected file destination, found directory: {dst}")
-    data = src.read_bytes()
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{dst.name}.", dir=dst.parent)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-        os.chmod(tmp_name, mode)
-        os.replace(tmp_name, dst)
-    finally:
-        if os.path.exists(tmp_name):
-            os.unlink(tmp_name)
+    write_bytes_atomic(dst, verify_regular_source(src), mode=mode)
 
 
 def write_json_atomic(dst: Path, payload: dict, mode: int = 0o600) -> None:
-    refuse_symlink(dst)
-    if dst.exists() and dst.is_dir():
-        raise ValueError(f"expected file destination, found directory: {dst}")
     encoded = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{dst.name}.", dir=dst.parent)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(encoded)
-        os.chmod(tmp_name, mode)
-        os.replace(tmp_name, dst)
-    finally:
-        if os.path.exists(tmp_name):
-            os.unlink(tmp_name)
+    write_bytes_atomic(dst, encoded, mode=mode)
 
 
 def copy_tree_clean(src: Path, dst: Path) -> None:
-    refuse_symlink(src)
-    refuse_symlink(dst)
-    ensure_dir(dst)
-    for item in src.rglob("*"):
-        refuse_symlink(item)
+    verify_tree_clean(src)
+    ensure_owned_dir(dst)
     expected_files: set[Path] = set()
     for item in sorted(src.rglob("*")):
         if "__pycache__" in item.parts or item.suffix == ".pyc":
@@ -310,9 +344,9 @@ def copy_tree_clean(src: Path, dst: Path) -> None:
         rel = item.relative_to(src)
         target = dst / rel
         if item.is_dir():
-            ensure_dir(target)
+            ensure_owned_dir(target)
         elif item.is_file():
-            ensure_dir(target.parent)
+            ensure_owned_dir(target.parent)
             mode = 0o700 if (item.suffix == ".sh" or os.access(item, os.X_OK)) else 0o600
             copy_file_atomic(item, target, mode=mode)
             expected_files.add(rel)
@@ -320,6 +354,9 @@ def copy_tree_clean(src: Path, dst: Path) -> None:
         refuse_symlink(existing)
         rel = existing.relative_to(dst)
         if existing.is_file() and rel not in expected_files:
+            info = os.lstat(existing)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ValueError(f"refusing non-regular or hardlinked file: {existing}")
             existing.unlink()
         elif existing.is_dir():
             if existing.name == "__pycache__":
@@ -329,7 +366,7 @@ def copy_tree_clean(src: Path, dst: Path) -> None:
 
 
 for directory in (hermes_root, plugins_dir, plugin_dest):
-    ensure_dir(directory)
+    ensure_owned_dir(directory)
 
 copy_file_atomic(manifest_src, plugin_dest / "plugin.yaml", mode=0o600)
 copy_file_atomic(init_src, plugin_dest / "__init__.py", mode=0o600)
@@ -337,47 +374,54 @@ copy_file_atomic(wakeup_src, plugin_dest / "review_wakeup.py", mode=0o700)
 copy_file_atomic(package_root / "esra-conformance.json", plugin_dest / "esra-conformance.json", mode=0o600)
 copy_file_atomic(package_root / "VERSION", plugin_dest / "VERSION", mode=0o600)
 
-profile_payload = {"profile": profile}
-if data_dir_input_raw:
-    profile_payload["data_dir"] = str(data_dir)
-write_json_atomic(plugin_dest / "esra-profile.json", profile_payload, mode=0o600)
+write_json_atomic(
+    plugin_dest / "esra-profile.json",
+    {"profile": profile, "data_dir": str(data_dir)},
+    mode=0o600,
+)
 
 copy_tree_clean(package_root / "runtime", plugin_dest / "runtime")
 
 skills_src = package_root / "skills"
 skills_dest = plugin_dest / "skills"
-ensure_dir(skills_dest)
+verify_tree_clean(skills_src)
+ensure_owned_dir(skills_dest)
 for skill_dir in sorted(skills_src.iterdir()):
-    refuse_symlink(skill_dir)
     if skill_dir.is_dir():
         copy_tree_clean(skill_dir, skills_dest / skill_dir.name)
     elif skill_dir.is_file():
         copy_file_atomic(skill_dir, skills_dest / skill_dir.name, mode=0o600)
 
-# Repair/secure data directories without touching user events, controller state, or custom joker-config.
-if profile == "tactical" or data_dir.exists() or bool(data_dir_input_raw):
-    if data_dir_raw:
-        refuse_symlink(data_dir.parent)
-        data_dir.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        os.chmod(data_dir.parent, 0o700)
-        ensure_dir(data_dir)
-        joker_dir = data_dir / "joker"
-        if joker_dir.exists() or joker_dir.is_symlink():
-            refuse_symlink(joker_dir)
-            if joker_dir.is_dir():
-                os.chmod(joker_dir, 0o700)
-        config_dest = data_dir / "joker-config.json"
-        if config_dest.exists() or config_dest.is_symlink():
-            refuse_symlink(config_dest)
-            os.chmod(config_dest, 0o600)
-        elif profile == "tactical":
-            copy_file_atomic(joker_example, config_dest, mode=0o600)
+# Create/secure only ESRA-owned data directory and files; never chmod pre-existing parent dirs.
+secure_dir(data_dir)
+joker_dir = data_dir / "joker"
+if joker_dir.exists() or joker_dir.is_symlink():
+    refuse_symlink(joker_dir)
+    if joker_dir.is_dir():
+        secure_dir(joker_dir)
+    else:
+        raise ValueError(f"expected directory at {joker_dir}")
+
+config_dest = data_dir / "joker-config.json"
+if config_dest.exists() or config_dest.is_symlink():
+    fd = secure_open(config_dest, os.O_RDONLY)
+    try:
+        os.fchmod(fd, 0o600)
+    finally:
+        os.close(fd)
+elif profile == "tactical":
+    example_bytes = verify_regular_source(joker_example)
+    fd = secure_open(config_dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode=0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb", closefd=False) as handle:
+            handle.write(example_bytes)
+    finally:
+        os.close(fd)
 PY
 
 echo "Installed native ESRA Agents plugin ($PROFILE) in $PLUGIN_DEST"
-if [ "$PROFILE" = "tactical" ]; then
-  echo "Tactical Joker config directory: $DATA_DIR"
-fi
+echo "ESRA data directory: $DATA_DIR"
 echo "Enable it with: hermes plugins enable esra-agents"
 if [ "$MODE" = "project" ]; then
   echo "Note: Hermes discovers project plugins when HERMES_ENABLE_PROJECT_PLUGINS=1 is set."

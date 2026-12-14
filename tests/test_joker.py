@@ -861,6 +861,26 @@ class JokerTests(unittest.TestCase):
         )
         self.assertEqual({}, joker.format_host_output("hermes", "pre_stop", stop_retry))
 
+        # Durable snake_case tool_call_id normalization & replay dedup
+        ev_snake = normalize_hook_event(
+            "hermes",
+            {"hook_event_name": "transform_tool_result", "session_id": "s-snake", "tool_call_id": "tc_snake_1", "tool_name": "terminal"},
+        )
+        self.assertEqual("tc_snake_1", ev_snake["event_id"])
+        sess_dup = "hermes-durable-dedup"
+        fail_base = {
+            "hook_event_name": "transform_tool_result",
+            "session_id": sess_dup,
+            "tool_name": "terminal",
+            "args": {"command": "pytest"},
+            "result": json.dumps({"output": "fail", "exit_code": 1}),
+            "status": "error",
+        }
+        self.assertEqual({}, joker.process_hook("hermes", {**fail_base, "tool_call_id": "id_1"}, base, mode="tactical", config_path=config_path))
+        self.assertEqual({}, joker.process_hook("hermes", {**fail_base, "tool_call_id": "id_1"}, base, mode="tactical", config_path=config_path))
+        beat1 = joker.process_hook("hermes", {**fail_base, "tool_call_id": "id_2"}, base, mode="tactical", config_path=config_path)
+        self.assertEqual("MISS", beat1["verdict"])
+
 
 if __name__ == "__main__":
     unittest.main()

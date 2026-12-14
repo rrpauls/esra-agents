@@ -30,6 +30,7 @@ EVENTS = {
     "post_invocation": ("PostInvocation", "post_llm_call"),
     "pre_stop": ("Stop", "PreStop", "pre_verify"),
     "session_end": ("SessionEnd", "on_session_end"),
+    "skill_lifecycle": ("on_skill_lifecycle",),
 }
 EVENT_NAMES = {
     name.casefold(): event for event, names in EVENTS.items() for name in (event, *names)
@@ -81,6 +82,7 @@ def normalize_hook_event(host: str, payload: dict, event_override: str | None = 
         payload.get("tool_use_id")
         or payload.get("toolUseId")
         or payload.get("toolCallId")
+        or payload.get("tool_call_id")
         or tool_call.get("id")
     )
     tool_result = None

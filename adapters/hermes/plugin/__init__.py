@@ -25,8 +25,8 @@ from runtime.esra_runtime import record_lifecycle  # noqa: E402
 
 logger = logging.getLogger(__name__)
 PLUGIN_VERSION = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
-_SEEN_TRANSFORMED_LIMIT = 256
-_SEEN_TRANSFORMED: OrderedDict[tuple[str, str], None] = OrderedDict()
+_TRANSFORM_CACHE_LIMIT = 256
+_TRANSFORM_CACHE: OrderedDict[tuple[str, str], dict[str, Any]] = OrderedDict()
 
 
 def _state_dir(ctx) -> Path:
@@ -64,23 +64,19 @@ def _data_dir(ctx) -> Path:
     return resolve_data_dir("hermes", configured or None)
 
 
-def _record_transformed_call(session_id: object, tool_call_id: object) -> None:
+def _cache_transform(session_id: object, tool_call_id: object, meta: dict[str, Any]) -> None:
     if isinstance(session_id, str) and session_id and isinstance(tool_call_id, str) and tool_call_id:
         key = (session_id, tool_call_id)
-        _SEEN_TRANSFORMED[key] = None
-        _SEEN_TRANSFORMED.move_to_end(key)
-        while len(_SEEN_TRANSFORMED) > _SEEN_TRANSFORMED_LIMIT:
-            _SEEN_TRANSFORMED.popitem(last=False)
+        _TRANSFORM_CACHE[key] = meta
+        _TRANSFORM_CACHE.move_to_end(key)
+        while len(_TRANSFORM_CACHE) > _TRANSFORM_CACHE_LIMIT:
+            _TRANSFORM_CACHE.popitem(last=False)
 
 
-def _was_transformed_call(session_id: object, tool_call_id: object) -> bool:
-    return (
-        isinstance(session_id, str)
-        and bool(session_id)
-        and isinstance(tool_call_id, str)
-        and bool(tool_call_id)
-        and (session_id, tool_call_id) in _SEEN_TRANSFORMED
-    )
+def _pop_transform(session_id: object, tool_call_id: object) -> dict[str, Any] | None:
+    if isinstance(session_id, str) and session_id and isinstance(tool_call_id, str) and tool_call_id:
+        return _TRANSFORM_CACHE.pop((session_id, tool_call_id), None)
+    return None
 
 
 def _build_runtime_payload(event_name: str, kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -101,11 +97,12 @@ def _build_runtime_payload(event_name: str, kwargs: dict[str, Any]) -> dict[str,
     return payload
 
 
-def _run_runtime_hook(ctx, event_name: str, kwargs: dict[str, Any]) -> dict[str, Any]:
+def _run_runtime_hook(ctx, event_name: str, kwargs: dict[str, Any], *, record_event: bool = True) -> dict[str, Any]:
     try:
         data_dir = _data_dir(ctx)
         payload = _build_runtime_payload(event_name, kwargs)
-        record_lifecycle(payload, "hermes", data_dir, event_name)
+        if record_event:
+            record_lifecycle(payload, "hermes", data_dir, event_name)
         mode = _joker_mode(ctx)
         if mode != "tactical":
             return {}
@@ -149,7 +146,6 @@ def _observe(ctx, event: dict[str, Any], *, trigger: bool = False) -> None:
 
 
 def _on_session_start(ctx, **kwargs: Any) -> None:
-    _SEEN_TRANSFORMED.clear()
     _run_runtime_hook(ctx, "on_session_start", kwargs)
 
 
@@ -176,11 +172,25 @@ def _observe_controller_tool(ctx, tool_name: str = "", status: str = "", duratio
 
 
 def _transform_tool_result(ctx, **kwargs: Any) -> str | None:
-    _record_transformed_call(kwargs.get("session_id"), kwargs.get("tool_call_id"))
-    _observe_controller_tool(ctx, **kwargs)
     output = _run_runtime_hook(ctx, "transform_tool_result", kwargs)
     append_text = output.get("append_text")
-    if isinstance(append_text, str) and append_text.strip():
+    rewrote = isinstance(append_text, str) and bool(append_text.strip())
+    raw_status = str(kwargs.get("status") or "")
+    raw_failed = (
+        raw_status not in {"", "success", "ok", "completed"}
+        or bool(kwargs.get("error_type"))
+        or bool(kwargs.get("error_message"))
+    )
+    _cache_transform(
+        kwargs.get("session_id"),
+        kwargs.get("tool_call_id"),
+        {
+            "rewrote_failure": bool(rewrote and raw_failed),
+            "status": raw_status if raw_status else ("error" if raw_failed else ""),
+            "error_type": kwargs.get("error_type"),
+        },
+    )
+    if rewrote:
         raw_result = kwargs.get("result")
         if isinstance(raw_result, str) and raw_result:
             return f"{raw_result}\n\n[ESRA Joker]\n{append_text}"
@@ -189,10 +199,18 @@ def _transform_tool_result(ctx, **kwargs: Any) -> str | None:
 
 
 def _post_tool_call(ctx, **kwargs: Any) -> None:
-    if _was_transformed_call(kwargs.get("session_id"), kwargs.get("tool_call_id")):
-        return
-    _observe_controller_tool(ctx, **kwargs)
-    _run_runtime_hook(ctx, "post_tool_call", kwargs)
+    transform_meta = _pop_transform(kwargs.get("session_id"), kwargs.get("tool_call_id"))
+    controller_kwargs = dict(kwargs)
+    if (
+        transform_meta
+        and transform_meta.get("rewrote_failure")
+        and str(controller_kwargs.get("status") or "") in {"", "success", "ok", "completed"}
+    ):
+        controller_kwargs["status"] = transform_meta["status"]
+        if not controller_kwargs.get("error_type") and transform_meta.get("error_type"):
+            controller_kwargs["error_type"] = transform_meta["error_type"]
+    _observe_controller_tool(ctx, **controller_kwargs)
+    _run_runtime_hook(ctx, "post_tool_call", kwargs, record_event=transform_meta is None)
 
 
 def _pre_verify(ctx, **kwargs: Any) -> dict[str, str] | None:
@@ -228,7 +246,7 @@ def _session_end(ctx, completed: bool = False, failed: bool = False,
 
 
 def _skill_lifecycle(ctx, action: str = "", skill_name: str = "", reused: bool = False,
-                     reuse_after_patch: bool = False, **_: Any) -> None:
+                     reuse_after_patch: bool = False, **kwargs: Any) -> None:
     _observe(ctx, {
         "event_type": f"skill_{action or 'lifecycle'}",
         "outcome": "success",
@@ -236,6 +254,7 @@ def _skill_lifecycle(ctx, action: str = "", skill_name: str = "", reused: bool =
         "evidence_digest": digest({"skill": skill_name, "action": action, "reused": reused,
                                    "reuse_after_patch": reuse_after_patch}, 16),
     })
+    _run_runtime_hook(ctx, "on_skill_lifecycle", {"action": action, "skill_name": skill_name, **kwargs})
 
 
 def _apply_candidate(ctx, candidate_id: str, token: str) -> dict[str, Any]:
