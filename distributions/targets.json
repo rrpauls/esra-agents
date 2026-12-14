@@ -139,6 +139,19 @@
         "VERSION"
       ]
     },
+    "esra-agents-cline.zip": {
+      "kind": "plugin",
+      "root": "esra-agents-cline",
+      "required_files": [
+        "adapters/cline/joker-config.example.json",
+        "adapters/cline/adapter.json",
+        "adapters/cline/install.sh",
+        "runtime/esra_hook.py",
+        "runtime/esra_joker.py",
+        "runtime/esra_runtime.py",
+        "VERSION"
+      ]
+    },
     "esra-agents-skills.zip": {
       "kind": "gemini-skills",
       "root": "",
@@ -545,6 +558,32 @@
       "verification_status": "inline stall-breaker (tool.execute.after), session.prompt notices, observational lifecycle, and --repair verified on opencode v2.4.2; pre-stop audit unsupported in v2 plugin API",
       "sources": [
         "https://opencode.ai/docs/plugins"
+      ],
+      "immutable_update_mode": "pinned",
+      "archive_update_mode": "manual-replace"
+    },
+    {
+      "id": "cline",
+      "host": "Cline",
+      "surface": "Cline CLI / IDE",
+      "artifact": "esra-agents-cline.zip",
+      "installation_modes": [
+        "local-path",
+        "release-zip",
+        "git"
+      ],
+      "preferred_installation_mode": "local-path",
+      "stable_update_mode": "manual-replace",
+      "edge_update_mode": "manual-replace",
+      "immutable_install_mode": "tag-or-sha",
+      "hook_capability": "native",
+      "runtime_capability": "local",
+      "required_manifest": "adapters/cline/adapter.json",
+      "external_publication_requirement": "none",
+      "verification_status": "live-verified on cline 3.0.76 (fresh install, --repair, observational & tactical PreToolUse/PostToolUse <hook_context> injection, privacy & 0700/0600); pre-stop audit unsupported in file hooks",
+      "sources": [
+        "https://docs.cline.bot/customization/skills",
+        "https://github.com/cline/cline/blob/main/sdk/examples/hooks/README.md"
       ],
       "immutable_update_mode": "pinned",
       "archive_update_mode": "manual-replace"

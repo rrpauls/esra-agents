@@ -471,6 +471,95 @@ class FilesystemSecurityTests(unittest.TestCase):
             self.assertEqual('{"canary":"keep"}\n', canary_events.read_text())
             self.assertEqual('{"custom":true}\n', canary_cfg.read_text())
 
+    def test_cline_installer_repair_foreign_hook_hardlinks_and_disjoint_data_dir(self):
+        installer = build_distributions.ROOT / "adapters/cline/install.sh"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cline_dir = root / "cline-home"
+            env = {**os.environ, "HOME": str(root / "home"), "CLINE_DIR": str(cline_dir)}
+            (root / "home").mkdir()
+
+            r1 = subprocess.run(["sh", str(installer), "--user"], env=env, capture_output=True, text=True)
+            self.assertEqual(0, r1.returncode, r1.stderr)
+            self.assertEqual(0o700, stat.S_IMODE((cline_dir / "hooks").stat().st_mode))
+            self.assertEqual(0o700, stat.S_IMODE((cline_dir / "hooks/PreToolUse").stat().st_mode))
+
+            # Fresh duplicate install must refuse without --repair
+            r_dup = subprocess.run(["sh", str(installer), "--user"], env=env, capture_output=True, text=True)
+            self.assertNotEqual(0, r_dup.returncode)
+
+            # Corrupt mode, add custom foreign hook extension, zero-byte hook, custom skill & config
+            os.chmod(cline_dir / "hooks", 0o755)
+            os.chmod(cline_dir / "skills", 0o755)
+            os.chmod(cline_dir / "hooks/PostToolUse", 0o644)
+            (cline_dir / "hooks/PostToolUse").write_bytes(b"")
+            (cline_dir / "hooks/PreToolUse.sh").write_text("#!/bin/sh\necho '{}'\n", encoding="utf-8")
+            custom_skill = cline_dir / "skills/custom-skill"
+            custom_skill.mkdir(parents=True)
+            (custom_skill / "SKILL.md").write_text("---\nname: custom-skill\ndescription: keep\n---\n", encoding="utf-8")
+            (cline_dir / "esra/events.jsonl").write_text('{"event":"TaskStart"}\n', encoding="utf-8")
+            (cline_dir / "esra/joker-config.json").write_text('{"allow_network_joker":false,"max_joker_calls":1}\n', encoding="utf-8")
+
+            r2 = subprocess.run(
+                ["sh", str(installer), "--user", "--profile", "tactical", "--repair"],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(0, r2.returncode, r2.stderr)
+            self.assertEqual(0o700, stat.S_IMODE((cline_dir / "hooks").stat().st_mode))
+            self.assertEqual(0o700, stat.S_IMODE((cline_dir / "hooks/PostToolUse").stat().st_mode))
+            self.assertEqual(0o700, stat.S_IMODE((cline_dir / "skills").stat().st_mode))
+            self.assertTrue((cline_dir / "hooks/PreToolUse.sh").is_file())
+            self.assertTrue((custom_skill / "SKILL.md").is_file())
+            self.assertIn('"max_joker_calls":1', (cline_dir / "esra/joker-config.json").read_text())
+            self.assertIn('"TaskStart"', (cline_dir / "esra/events.jsonl").read_text())
+
+            # Foreign non-ESRA hook at PreToolUse must be refused cleanly & preserved
+            (cline_dir / "hooks/PreToolUse").write_text("#!/bin/sh\necho '{\"foreign\":true}'\n", encoding="utf-8")
+            r_foreign = subprocess.run(
+                ["sh", str(installer), "--user", "--profile", "tactical", "--repair"],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertNotEqual(0, r_foreign.returncode)
+            self.assertIn("foreign", (cline_dir / "hooks/PreToolUse").read_text())
+
+            # Symlinked hooks/ refused
+            link_home = root / "linked-cline"
+            target_dir = root / "real-dir"
+            target_dir.mkdir()
+            link_home.mkdir()
+            (link_home / "hooks").symlink_to(target_dir, target_is_directory=True)
+            r_sym = subprocess.run(
+                ["sh", str(installer), "--user"],
+                env={**env, "CLINE_DIR": str(link_home)},
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(0, r_sym.returncode)
+
+            # Hardlinked hook file refused
+            hl_home = root / "hl-cline"
+            (hl_home / "hooks").mkdir(parents=True)
+            hl_src = root / "hl-src"
+            hl_src.write_text("#!/bin/sh\n", encoding="utf-8")
+            os.link(hl_src, hl_home / "hooks/TaskStart")
+            r_hl = subprocess.run(
+                ["sh", str(installer), "--user", "--repair"],
+                env={**env, "CLINE_DIR": str(hl_home)},
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(0, r_hl.returncode)
+
+            # Overlapping --data-dir rejected BEFORE any pruning or state loss
+            canary = cline_dir / "esra-runtime/canary"
+            canary.mkdir(parents=True)
+            (canary / "keep.txt").write_text("keep\n", encoding="utf-8")
+            (cline_dir / "hooks/PreToolUse").unlink()
+            r_overlap = subprocess.run(
+                ["sh", str(installer), "--user", "--repair", "--data-dir", str(canary)],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertNotEqual(0, r_overlap.returncode)
+            self.assertEqual("keep\n", (canary / "keep.txt").read_text())
+
 
 if __name__ == "__main__":
     unittest.main()

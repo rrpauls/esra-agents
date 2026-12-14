@@ -28,12 +28,28 @@ MAX_JOKER_CALLS = 2
 MAX_SCOPES = 128
 DEFAULT_SCOPE_THRESHOLD = 4
 UI_SUFFIXES = {".css", ".scss", ".sass", ".html", ".jsx", ".tsx", ".svelte", ".vue", ".swift", ".xaml"}
-EDIT_TOOLS = {"edit", "edit_file", "write", "write_file", "multiedit", "apply_patch", "patch", "replace", "writefile", "replace_file_content"}
-READ_TOOLS = {"read", "grep", "glob", "search", "search_files", "read_file", "read_terminal", "skill_view", "skills_list", "view_file", "grep_search", "web_search", "web_extract", "websearch", "webfetch"}
-EXPLORE_TOOLS = READ_TOOLS | {"ls", "find", "find_by_name", "list_dir", "bash", "run_code", "run_command", "terminal", "shell", "execute"}
+EDIT_TOOLS = {
+    "edit", "edit_file", "write", "write_file", "multiedit", "apply_patch", "patch",
+    "replace", "writefile", "replace_file_content", "editor", "write_to_file",
+    "replace_in_file", "apply_diff",
+}
+READ_TOOLS = {
+    "read", "grep", "glob", "search", "search_files", "read_file", "read_terminal",
+    "skill_view", "skills_list", "view_file", "grep_search", "web_search", "web_extract",
+    "websearch", "webfetch", "read_files", "search_codebase", "fetch_web_content",
+    "list_files", "list_code_definition_names", "web_fetch", "skills", "use_skill",
+}
+EXPLORE_TOOLS = READ_TOOLS | {
+    "ls", "find", "find_by_name", "list_dir", "bash", "run_code", "run_command",
+    "terminal", "shell", "execute", "run_commands", "execute_command",
+}
 VOLATILE_RESULT_KEYS = frozenset({
     "timing", "task_id", "child_tool_call_id", "parent_tool_call_id",
     "rawOutputPath", "fullOutputPath", "commandTimerStartedAt", "commandDeadlineAt",
+})
+CLINE_VOLATILE_KEYS = frozenset({
+    "id", "durationMs", "executionTimeMs", "startedAt", "endedAt",
+    "timestamp", "tool_call_id", "call_id", "toolCallId",
 })
 ERROR_CLASSES = {"assertion", "build", "check", "compile", "io", "lint", "runtime", "test", "timeout", "type", "validation"}
 ANOMALIES = {"artifact-mismatch", "environment-mismatch", "geometry-mismatch", "state-mismatch", "unexpected-output"}
@@ -136,15 +152,35 @@ def _content_text(result_fields: dict) -> str:
     return "\n".join(parts)
 
 
-def _strip_volatile(value: object) -> object:
+def _strip_volatile(value: object, extra_keys: frozenset[str] = frozenset()) -> object:
+    skip = VOLATILE_RESULT_KEYS | extra_keys if extra_keys else VOLATILE_RESULT_KEYS
     if isinstance(value, dict):
-        return {k: _strip_volatile(v) for k, v in value.items() if k not in VOLATILE_RESULT_KEYS}
+        return {k: _strip_volatile(v, extra_keys) for k, v in value.items() if k not in skip}
     if isinstance(value, list):
-        return [_strip_volatile(item) for item in value]
+        return [_strip_volatile(item, extra_keys) for item in value]
     return value
 
 
+def _cline_explore_payload(result_fields: dict, raw_result: object, inputs: dict) -> object | None:
+    scope_meta = {
+        key: inputs[key]
+        for key in ("paths", "path", "file_path", "filePath", "query", "command", "url")
+        if key in inputs and inputs[key] not in (None, "", [])
+    }
+    if result_fields:
+        content = result_fields.get("output") if "output" in result_fields else result_fields.get("result")
+        stripped = _strip_volatile(content, CLINE_VOLATILE_KEYS)
+    elif isinstance(raw_result, str):
+        stripped = raw_result.strip()
+    else:
+        return None
+    if stripped in (None, "", [], {}):
+        return None
+    return {"content": stripped, **({"input": scope_meta} if scope_meta else {})}
+
+
 AGY_CMD_EXIT_RE = re.compile(r"^Command exited with code (\d+)\.")
+CLINE_CMD_EXIT_RE = re.compile(r"^\[Command exited with code (-?\d+)\]$", re.M)
 CODEX_READ_COMMANDS = frozenset({"cat", "head", "tail", "ls", "find", "rg", "grep", "pwd", "wc", "which"})
 CODEX_PATCH_PATH_RE = re.compile(r"^\*\*\*\s+(?:Add File|Update File|Delete File|Move to):\s+(.+?)\s*$", re.M)
 CODEX_EXIT_RE = re.compile(r"(?m)^Exit code:\s*(\d+)\b")
@@ -206,11 +242,49 @@ def _extract_result_signals(tool: str, result: object, event: dict, state: dict)
     is_hermes_exec = host == "hermes" and tool == "terminal"
     is_hermes_edit = host == "hermes" and tool in {"write_file", "patch"}
     is_opencode_exec = host == "opencode" and tool in {"shell", "execute"}
+    is_cline_exec = host == "cline" and tool in {"run_commands", "execute_command"}
+    tool_inputs = event.get("tool_input") if isinstance(event.get("tool_input"), dict) else {}
+    is_cline_view = host == "cline" and tool == "editor" and tool_inputs.get("command") == "view"
     raw_text = result if ((is_mcode_exec or is_codex_bash or is_codex_patch or is_agy_cmd or is_hermes_exec or is_hermes_edit) and isinstance(result, str)) else ""
     result_fields = result if isinstance(result, dict) else (_parse_json_dict(raw_text) if (is_run_code or is_hermes_exec or is_hermes_edit) else {})
     content_text = _content_text(result_fields) if (is_mcode_exec or is_opencode_exec) else ""
     oc_out_dict = result_fields.get("output") if (is_opencode_exec and isinstance(result_fields.get("output"), dict)) else {}
     oc_meta_dict = result_fields.get("metadata") if (is_opencode_exec and isinstance(result_fields.get("metadata"), dict)) else {}
+    cline_output = result_fields.get("output") if host == "cline" else None
+    cline_list_failed = False
+    cline_list_errors: list[str] = []
+    cline_list_texts: list[str] = []
+    cline_cmd_code: int | None = None
+    if host == "cline" and isinstance(cline_output, list):
+        for item in cline_output:
+            if not isinstance(item, dict):
+                continue
+            item_err = item.get("error")
+            item_res = item.get("result")
+            if isinstance(item_res, str) and item_res.strip():
+                cline_list_texts.append(item_res.strip())
+            if item.get("success") is False or (isinstance(item_err, str) and item_err.strip()):
+                cline_list_failed = True
+                err_piece = item_err if (isinstance(item_err, str) and item_err.strip()) else item_res
+                if isinstance(err_piece, str) and err_piece.strip():
+                    cline_list_errors.append(err_piece.strip())
+                if is_cline_exec and cline_cmd_code is None:
+                    if isinstance(item_err, str) and (m := re.search(r"Command exited with code (-?\d+)", item_err)):
+                        cline_cmd_code = int(m.group(1))
+                    elif isinstance(item_res, str) and (m := CLINE_CMD_EXIT_RE.search(item_res)):
+                        cline_cmd_code = int(m.group(1))
+    cline_list_error_text = "\n".join(cline_list_errors) if cline_list_errors else None
+    cline_list_text = "\n".join(cline_list_texts)
+    cline_dict_error = (
+        cline_output.get("error")
+        if (host == "cline" and isinstance(cline_output, dict) and isinstance(cline_output.get("error"), str)
+            and cline_output.get("error", "").strip())
+        else None
+    )
+    if is_cline_exec and cline_cmd_code is None:
+        legacy_res = result_fields.get("result") if isinstance(result_fields.get("result"), str) else (cline_output if isinstance(cline_output, str) else "")
+        if legacy_res and (m := CLINE_CMD_EXIT_RE.search(legacy_res)):
+            cline_cmd_code = int(m.group(1))
     # Only run_code wraps a JSON {out, code} return envelope; bash stdout is arbitrary command output.
     embedded = _parse_json_dict(content_text) if is_run_code else {}
     details = result_fields.get("details") if (is_mcode_exec and isinstance(result_fields.get("details"), dict)) else {}
@@ -285,6 +359,8 @@ def _extract_result_signals(tool: str, result: object, event: dict, state: dict)
             _int_value(oc_meta_dict.get("exitCode")),
             _int_value(result_fields.get("exit_code")),
         )
+    elif is_cline_exec:
+        outer_code_candidates = (_int_value(result_fields.get("exit_code")), cline_cmd_code)
     else:
         outer_code_candidates = (_int_value(result_fields.get("exit_code")), codex_patch_code, agy_cmd_code)
     outer_exit_code = next((code for code in outer_code_candidates if code is not None), None)
@@ -299,15 +375,22 @@ def _extract_result_signals(tool: str, result: object, event: dict, state: dict)
 
     error_hash = _hash(event.get("error_digest"))
     check = event.get("check_passed")
+    raw_field_error = result_fields.get("error")
+    if host == "cline" and raw_field_error == "[object Object]":
+        raw_field_error = None
     explicit_error = (
         event.get("error")
-        or result_fields.get("error")
+        or cline_list_error_text
+        or cline_dict_error
+        or raw_field_error
         or (embedded.get("error") if is_run_code else None)
     )
     error_text = next(
         (text for text in (
             event.get("error"),
-            result_fields.get("error"),
+            cline_list_error_text,
+            cline_dict_error,
+            raw_field_error,
             embedded.get("error") if is_run_code else None,
             result_fields.get("stderr") if is_mcode_exec else None,
             proc_out.get("stderr") if is_mcode_exec else None,
@@ -327,6 +410,7 @@ def _extract_result_signals(tool: str, result: object, event: dict, state: dict)
         or (is_mcode_exec and (details.get("is_error") is True or details.get("isError") is True
                                or execution.get("status") == "failed" or details.get("status") == "failed"))
         or result_fields.get("success") is False
+        or cline_list_failed
         or codex_bash_failed
         or (exit_code is not None and exit_code != 0)
     )
@@ -341,6 +425,10 @@ def _extract_result_signals(tool: str, result: object, event: dict, state: dict)
                 error_text = fallback_text
         elif is_opencode_exec:
             fallback_text = oc_out_dict.get("output") or result_fields.get("output") or content_text
+            if isinstance(fallback_text, str) and fallback_text.strip():
+                error_text = fallback_text
+        elif is_cline_exec:
+            fallback_text = cline_list_text or (cline_output if isinstance(cline_output, str) else None) or result_fields.get("result")
             if isinstance(fallback_text, str) and fallback_text.strip():
                 error_text = fallback_text
         elif (is_codex_bash or is_codex_patch or is_agy_cmd) and raw_text.strip():
@@ -372,7 +460,9 @@ def _extract_result_signals(tool: str, result: object, event: dict, state: dict)
     )
 
     explore_payload: object = None
-    if tool in READ_TOOLS and not failed and result:
+    if host == "cline" and (tool in READ_TOOLS or is_cline_view) and not failed and result:
+        explore_payload = _cline_explore_payload(result_fields, result, tool_inputs)
+    elif tool in READ_TOOLS and not failed and result:
         explore_payload = result
     elif tool in {"ls", "find", "find_by_name", "list_dir"} and not failed and result:
         explore_payload = result
@@ -394,6 +484,10 @@ def _extract_result_signals(tool: str, result: object, event: dict, state: dict)
         candidate = oc_out_dict.get("output") if oc_out_dict else (
             result_fields.get("output") if isinstance(result_fields.get("output"), str) else content_text
         )
+        if isinstance(candidate, str) and candidate.strip():
+            explore_payload = candidate
+    elif is_cline_exec and not failed and result:
+        candidate = cline_list_text or (cline_output if isinstance(cline_output, str) else None) or result_fields.get("result")
         if isinstance(candidate, str) and candidate.strip():
             explore_payload = candidate
     elif is_mcode_exec and not failed and result and not all_children_observed:
@@ -436,7 +530,10 @@ def _observe(state: dict, event: dict) -> dict:
     patch_scopes = _apply_patch_scopes(inputs, event.get("workspace")) if tool in {"apply_patch", "patch"} else []
     scope = _scope(target, event.get("workspace")) or (patch_scopes[0] if patch_scopes else None)
     scope_hash = scope[0] if scope else None
-    edit = event.get("edited") is True or tool in EDIT_TOOLS
+    edit = event.get("edited") is True or (
+        tool in EDIT_TOOLS
+        and not (state.get("host") == "cline" and tool == "editor" and inputs.get("command") == "view")
+    )
     result = event.get("tool_result")
     check = event.get("check_passed")
     error_class = _error_class(event.get("error_class"))
@@ -778,7 +875,14 @@ def _decision_message(decision: dict) -> str:
 
 
 def format_host_output(host: str, event: str | None, decision: dict) -> dict:
-    if host not in {"minimax", "openai", "antigravity", "hermes", "opencode"} or not decision or decision.get("mode") == "observational":
+    if host not in {"minimax", "openai", "antigravity", "hermes", "opencode", "cline"} or not decision or decision.get("mode") == "observational":
+        return {}
+    if host == "cline":
+        if decision.get("verdict") not in {"MISS", "ESCALATE"}:
+            return {}
+        question = _decision_message(decision)
+        if event in {"pre_tool", "post_tool"}:
+            return {"cancel": False, "contextModification": question}
         return {}
     if host == "opencode":
         if event == "user_prompt" and decision.get("kind") == "deliver_notices":

@@ -213,6 +213,24 @@ def build_opencode(output: Path) -> None:
                 add(archive, f"{archive_root}/{relative}", read_source(path), executable)
 
 
+def build_cline(output: Path) -> None:
+    archive_root = "esra-agents-cline"
+    with output_archive(output) as archive:
+        for path in source_files():
+            relative = path.relative_to(ROOT).as_posix()
+            if relative in {"plugin.json", "adapters/openai/hooks.json"}:
+                continue
+            add(archive, f"{archive_root}/{relative}", read_source(path), path.suffix == ".py")
+        adapter_dir = ROOT / "adapters/cline"
+        refuse_symlink(adapter_dir)
+        for path in sorted(adapter_dir.rglob("*")):
+            refuse_symlink(path)
+            if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc":
+                relative = path.relative_to(ROOT).as_posix()
+                executable = path.name == "install.sh" or path.suffix == ".py"
+                add(archive, f"{archive_root}/{relative}", read_source(path), executable)
+
+
 def build_portable_skills(output: Path, *, claude: bool = False) -> None:
     """Group uploadable skill ZIPs and Markdown in one release download."""
     files: dict[str, bytes] = {}
@@ -309,6 +327,7 @@ def build(output_dir: Path) -> list[Path]:
         "esra-agents-antigravity.zip": build_antigravity,
         "esra-agents-minimax-code.zip": build_minimax_code,
         "esra-agents-opencode.zip": build_opencode,
+        "esra-agents-cline.zip": build_cline,
         "esra-agents-skills.zip": build_portable_skills,
     }
     if builders.keys() != contract()["artifacts"].keys():

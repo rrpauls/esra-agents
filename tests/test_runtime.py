@@ -30,6 +30,12 @@ class RuntimeTests(unittest.TestCase):
                 self.assertEqual(root / "xdg-cfg/opencode/esra", runtime.resolve_data_dir("opencode"))
             with patch.dict(os.environ, {"HOME": str(root / "home-dir")}, clear=True):
                 self.assertEqual(root / "home-dir/.config/opencode/esra", runtime.resolve_data_dir("opencode"))
+            with patch.dict(os.environ, {"CLINE_DIR": str(root / "cline-dir")}, clear=True):
+                from runtime import esra_hosts
+                self.assertEqual(root / "cline-dir/esra", runtime.resolve_data_dir("cline"))
+                self.assertEqual(root / "cline-dir/esra-controller", esra_hosts.resolve_controller_dir("cline", root / "cline-dir/esra"))
+            with patch.dict(os.environ, {"HOME": str(root / "home-dir")}, clear=True):
+                self.assertEqual(root / "home-dir/.cline/esra", runtime.resolve_data_dir("cline"))
 
     def test_record_contains_only_explicit_evidence_fields(self):
         with tempfile.TemporaryDirectory() as directory:
