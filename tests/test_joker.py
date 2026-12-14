@@ -1059,6 +1059,105 @@ class JokerTests(unittest.TestCase):
             submit_err_digest = joker.digest(("other", "submit_and_exit", "invalid input: summary required"))
             self.assertEqual(submit_err_digest, res4["evidence_ref"])
 
+    def test_cline_read_files_exit_literal_not_error_and_exploration_progress(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            config_path = base / "joker-config.json"
+            config_path.write_text(json.dumps({"allow_network_joker": False, "max_joker_calls": 2}))
+
+            # P1: Healthy read_files whose content literally contains "Command exited with code 1"
+            # must NOT trigger a failure or Joker challenge.
+            task_read = "conv_cline_read_literal"
+            joker.process_hook("cline", {"hookName": "agent_start", "taskId": task_read}, base, mode="tactical", config_path=config_path)
+            for idx, fname in enumerate(("notes1.log", "notes2.log"), start=1):
+                res = joker.process_hook(
+                    "cline",
+                    {
+                        "hookName": "tool_result",
+                        "taskId": task_read,
+                        "workspaceRoots": [directory],
+                        "tool_result": {
+                            "id": f"call_read_{idx}",
+                            "name": "read_files",
+                            "input": {"paths": [fname]},
+                            "output": [{
+                                "query": fname,
+                                "result": f"1 | sample log: Command exited with code 1\n2 | [Command exited with code 2]",
+                                "success": True,
+                            }],
+                            "durationMs": 10 + idx,
+                        },
+                        "postToolUse": {"toolName": "read_files", "success": True},
+                    },
+                    base, mode="tactical", config_path=config_path,
+                )
+                self.assertEqual({}, res)
+            read_state = joker._inspect(base, "cline", task_read, reset=False)
+            self.assertIsNone(read_state["last_failure"])
+            self.assertEqual(0, read_state["joker_calls_used"])
+            self.assertEqual(0, read_state["steps_without_delta"])
+
+            # P2a: Three distinct healthy editor(command="view") observations count as novel progress.
+            task_view = "conv_cline_editor_view"
+            joker.process_hook("cline", {"hookName": "agent_start", "taskId": task_view}, base, mode="tactical", config_path=config_path)
+            for idx, target_file in enumerate(("a.py", "b.py", "c.py"), start=1):
+                view_res = joker.process_hook(
+                    "cline",
+                    {
+                        "hookName": "tool_result",
+                        "taskId": task_view,
+                        "workspaceRoots": [directory],
+                        "tool_result": {
+                            "id": f"call_view_{idx}",
+                            "name": "editor",
+                            "input": {"command": "view", "path": target_file},
+                            "output": f"1 | def fn_{idx}(): return {idx}",
+                            "durationMs": 15 + idx,
+                        },
+                        "postToolUse": {"toolName": "editor", "success": True},
+                    },
+                    base, mode="tactical", config_path=config_path,
+                )
+                self.assertEqual({}, view_res)
+            view_state = joker._inspect(base, "cline", task_view, reset=False)
+            self.assertEqual(0, view_state["steps_without_delta"])
+            self.assertEqual(0, view_state["joker_calls_used"])
+            self.assertEqual(3, len(view_state["investigation_digests"]))
+            self.assertEqual([], view_state["changed_scope_digests"])
+
+            # P2b: Repeated identical read_files with varying id/durationMs/startedAt/endedAt
+            # must NOT masquerade as novel evidence; 4th read reaches steps_without_delta == 3 -> no-delta Beat 1.
+            task_dup = "conv_cline_dup_read"
+            joker.process_hook("cline", {"hookName": "agent_start", "taskId": task_dup}, base, mode="tactical", config_path=config_path)
+            nodelta_decision = {}
+            for idx in range(1, 5):
+                nodelta_decision = joker.process_hook(
+                    "cline",
+                    {
+                        "hookName": "tool_result",
+                        "taskId": task_dup,
+                        "workspaceRoots": [directory],
+                        "tool_result": {
+                            "id": f"call_dup_{idx}",
+                            "name": "read_files",
+                            "input": {"paths": ["same.py"]},
+                            "output": [{"query": "same.py", "result": "1 | unchanged = True", "success": True}],
+                            "durationMs": 20 * idx,
+                            "startedAt": f"2026-12-14T00:00:0{idx}Z",
+                            "endedAt": f"2026-12-14T00:00:1{idx}Z",
+                        },
+                        "postToolUse": {"toolName": "read_files", "success": True, "executionTimeMs": 20 * idx},
+                    },
+                    base, mode="tactical", config_path=config_path,
+                )
+                if idx < 4:
+                    self.assertEqual({}, nodelta_decision)
+            self.assertEqual("stall_breaker", nodelta_decision["kind"])
+            self.assertEqual("MISS", nodelta_decision["verdict"])
+            nodelta_out = joker.format_host_output("cline", "post_tool", nodelta_decision)
+            self.assertEqual(False, nodelta_out["cancel"])
+            self.assertIn("R1 Local", nodelta_out["contextModification"])
+
 
 if __name__ == "__main__":
     unittest.main()
