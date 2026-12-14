@@ -108,7 +108,7 @@ for the exact claim boundaries.
 | OpenClaw / Gateway / CLI | git, local-path, release-zip, tarball, npm, catalog-submission | manual-native / manual-native | native | local | official-docs; package-contract-tested; live-integration-pending |
 | Google / Antigravity CLI / IDE / 2.0 custom | local-path, release-zip | manual-replace / manual-replace | native | local | isolated agy plugin lifecycle and repair; live agy 1.5.30 observational and tactical hooks verified |
 | MiniMax / MiniMax Code (mcode) CLI | local-path, release-zip, git | manual-replace / manual-replace | native | local | live-verified on mcode 0.8.8 (fresh install, --repair, observational & tactical PTC/bash hooks, privacy & 0700/0600) |
-| OpenCode / OpenCode v2 CLI | local-path, release-zip, git | manual-replace / manual-replace | native | local | live-verified on opencode v2.4.2 (v2 setup plugin, --repair, observational & tactical shell/tool hooks, privacy & 0700/0600) |
+| OpenCode / OpenCode v2 CLI | local-path, release-zip, git | manual-replace / manual-replace | native | local | inline stall-breaker (tool.execute.after), session.prompt notices, observational lifecycle, and --repair verified on opencode v2.4.2; pre-stop audit unsupported in v2 plugin API |
 | Agent Skills / Generic consumers | manual-upload, local-path, git | manual-replace / manual-replace | none | none | official-docs; package-contract-tested; live-integration-pending |
 <!-- distribution-matrix:end -->
 Web-only clients receive the portable guidance available to them, not local

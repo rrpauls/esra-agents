@@ -443,6 +443,34 @@ class FilesystemSecurityTests(unittest.TestCase):
             )
             self.assertNotEqual(0, r_sym.returncode)
 
+            # Overlapping --data-dir inside managed trees or ancestor fails closed and preserves pre-seeded canary state on --repair
+            for bad_data in (
+                cfg_home / "esra-runtime/state",
+                cfg_home / "skills/esra-joker/data",
+                cfg_home / "plugin/data",
+                cfg_home,
+            ):
+                r_bad = subprocess.run(
+                    ["sh", str(installer), "--user", "--profile", "tactical", "--repair", "--data-dir", str(bad_data)],
+                    env=env, capture_output=True, text=True,
+                )
+                self.assertNotEqual(0, r_bad.returncode, f"expected refusal for {bad_data}")
+
+            # Pre-seed canary state inside runtime_dest/state and skills/esra-joker/data, then verify --repair refuses without wiping
+            canary_dir = cfg_home / "esra-runtime/state"
+            canary_dir.mkdir(parents=True)
+            canary_events = canary_dir / "events.jsonl"
+            canary_cfg = canary_dir / "joker-config.json"
+            canary_events.write_text('{"canary":"keep"}\n')
+            canary_cfg.write_text('{"custom":true}\n')
+            r_keep = subprocess.run(
+                ["sh", str(installer), "--user", "--profile", "tactical", "--repair", "--data-dir", str(canary_dir)],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertNotEqual(0, r_keep.returncode)
+            self.assertEqual('{"canary":"keep"}\n', canary_events.read_text())
+            self.assertEqual('{"custom":true}\n', canary_cfg.read_text())
+
 
 if __name__ == "__main__":
     unittest.main()

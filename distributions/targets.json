@@ -542,7 +542,7 @@
       "runtime_capability": "local",
       "required_manifest": "adapters/opencode/adapter.json",
       "external_publication_requirement": "none",
-      "verification_status": "live-verified on opencode v2.4.2 (v2 setup plugin, --repair, observational & tactical shell/tool hooks, privacy & 0700/0600)",
+      "verification_status": "inline stall-breaker (tool.execute.after), session.prompt notices, observational lifecycle, and --repair verified on opencode v2.4.2; pre-stop audit unsupported in v2 plugin API",
       "sources": [
         "https://opencode.ai/docs/plugins"
       ],

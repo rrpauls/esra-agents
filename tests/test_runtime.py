@@ -24,6 +24,13 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(root / "esra/data", data)
             self.assertEqual(0o700, stat.S_IMODE(data.stat().st_mode))
 
+            with patch.dict(os.environ, {"OPENCODE_CONFIG_HOME": str(root / "oc-cfg")}, clear=True):
+                self.assertEqual(root / "oc-cfg/esra", runtime.resolve_data_dir("opencode"))
+            with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(root / "xdg-cfg")}, clear=True):
+                self.assertEqual(root / "xdg-cfg/opencode/esra", runtime.resolve_data_dir("opencode"))
+            with patch.dict(os.environ, {"HOME": str(root / "home-dir")}, clear=True):
+                self.assertEqual(root / "home-dir/.config/opencode/esra", runtime.resolve_data_dir("opencode"))
+
     def test_record_contains_only_explicit_evidence_fields(self):
         with tempfile.TemporaryDirectory() as directory:
             code = runtime.main([

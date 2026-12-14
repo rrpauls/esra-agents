@@ -47,11 +47,23 @@ def _host_home(variable: str, default: str) -> Path:
     return Path(value).expanduser() if value else Path.home() / default
 
 
+def _opencode_root() -> Path:
+    configured = os.environ.get("OPENCODE_CONFIG_HOME")
+    if configured:
+        return Path(configured).expanduser()
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    if xdg:
+        return Path(xdg).expanduser() / "opencode"
+    return Path.home() / ".config" / "opencode"
+
+
 def resolve_data_dir(host: str, override: str | None = None) -> Path:
     variables, home_variable, default = HOSTS[host]
     raw = override or next((os.environ[key] for key in ("ESRA_DATA_DIR", *variables) if os.environ.get(key)), None)
     if raw:
         path = Path(raw).expanduser()
+    elif host == "opencode":
+        path = _opencode_root() / "esra"
     elif home_variable:
         path = _host_home(home_variable, default[0]).joinpath(*default[1:])
     else:
@@ -64,6 +76,8 @@ def resolve_data_dir(host: str, override: str | None = None) -> Path:
 def resolve_controller_dir(host: str, data_dir: Path) -> Path:
     """Resolve the installed Controller location without creating it."""
     _, home_variable, default = HOSTS[host]
+    if host == "opencode":
+        return _opencode_root() / "esra-controller"
     root = _host_home(home_variable, default[0]) if home_variable else data_dir.parent
     return root / "esra-controller"
 

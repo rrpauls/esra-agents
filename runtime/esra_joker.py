@@ -789,8 +789,6 @@ def format_host_output(host: str, event: str | None, decision: dict) -> dict:
         question = _decision_message(decision)
         if event == "post_tool":
             return {"append_text": question}
-        if event == "pre_stop" and not decision.get("stop_hook_active"):
-            return {"message": question}
         return {}
     if host == "hermes":
         if event == "user_prompt" and decision.get("kind") == "deliver_notices":

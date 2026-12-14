@@ -362,6 +362,22 @@ def copy_tree_clean(src: Path, dst: Path) -> None:
                 existing.rmdir()
 
 
+def ensure_disjoint_data_dir(target: Path, managed_paths: list[Path]) -> None:
+    resolved_target = Path(os.path.realpath(target))
+    for managed in managed_paths:
+        resolved_managed = Path(os.path.realpath(managed))
+        if (
+            resolved_target == resolved_managed
+            or resolved_target.is_relative_to(resolved_managed)
+            or resolved_managed.is_relative_to(resolved_target)
+        ):
+            raise ValueError(
+                f"refusing --data-dir {target}: overlaps managed ESRA installation path {managed}"
+            )
+
+
+ensure_disjoint_data_dir(data_dir, [plugin_dir, runtime_dest, skills_base])
+
 for directory in (opencode_root, plugin_dir, runtime_dest, skills_base):
     ensure_owned_dir(directory)
 

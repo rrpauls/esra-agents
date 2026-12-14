@@ -599,7 +599,8 @@ sh adapters/opencode/install.sh --user --profile tactical --repair
 
 - `--user` installs `~/.config/opencode/plugin/esra-agents.js` (respecting `OPENCODE_CONFIG_HOME` / `XDG_CONFIG_HOME`), `esra-runtime/`, `skills/esra-*`, and binds the data directory (`~/.config/opencode/esra` or `--data-dir`) into `esra-runtime/esra-profile.json`.
 - `--project <dir>` installs `<dir>/.opencode/plugin/esra-agents.js`, `.opencode/esra-runtime/`, `.opencode/skills/esra-*`, and binds `<dir>/.opencode/esra` into `esra-runtime/esra-profile.json` so competing `OPENCODE_CONFIG_HOME` / `ESRA_DATA_DIR` values do not hijack project state.
-- OpenCode v2 discovers ESRA skills via `ctx.skill.transform` (`draft.add`) and invokes lifecycle hooks (`session.execution.started`, `session.prompt`, `tool.execute.before`, `tool.execute.after`, `session.execution.succeeded`, `session.execution.failed`). In `tactical` mode, `tool.execute.after` appends same-turn Blind-Spot challenges directly to `arg.result.content`, and `session.prompt` delivers deferred `tool.execute.before` / error notices via `arg.prompt.text`.
+- OpenCode v2 discovers ESRA skills via `ctx.skill.transform` (`draft.add`) and invokes lifecycle hooks (`session.execution.started`, `session.prompt`, `tool.execute.before`, `tool.execute.after`, `session.execution.succeeded`, `session.execution.failed`). In `tactical` mode, `tool.execute.after` appends same-turn Blind-Spot challenges directly to `arg.result.content`, and `session.prompt` delivers deferred `tool.execute.before` / error-without-content notices at the next prompt boundary (best-effort; not guaranteed same-turn after a tool error). OpenCode v2 exposes no pre-stop / pre-done audit hook, so pre-stop completion audits are unsupported on OpenCode.
+- `--data-dir` must stay disjoint from OpenCode's managed ESRA paths (`plugin/`, `esra-runtime/`, `skills/`); overlapping paths fail closed to prevent `--repair` pruning from touching user data.
 
 ## Generic Agent Skills consumers
 
@@ -660,6 +661,6 @@ secrets or raw session identifiers are persisted.
 | OpenClaw / Gateway / CLI | git, local-path, release-zip, tarball, npm, catalog-submission | manual-native / manual-native | native | local | official-docs; package-contract-tested; live-integration-pending |
 | Google / Antigravity CLI / IDE / 2.0 custom | local-path, release-zip | manual-replace / manual-replace | native | local | isolated agy plugin lifecycle and repair; live agy 1.5.30 observational and tactical hooks verified |
 | MiniMax / MiniMax Code (mcode) CLI | local-path, release-zip, git | manual-replace / manual-replace | native | local | live-verified on mcode 0.8.8 (fresh install, --repair, observational & tactical PTC/bash hooks, privacy & 0700/0600) |
-| OpenCode / OpenCode v2 CLI | local-path, release-zip, git | manual-replace / manual-replace | native | local | live-verified on opencode v2.4.2 (v2 setup plugin, --repair, observational & tactical shell/tool hooks, privacy & 0700/0600) |
+| OpenCode / OpenCode v2 CLI | local-path, release-zip, git | manual-replace / manual-replace | native | local | inline stall-breaker (tool.execute.after), session.prompt notices, observational lifecycle, and --repair verified on opencode v2.4.2; pre-stop audit unsupported in v2 plugin API |
 | Agent Skills / Generic consumers | manual-upload, local-path, git | manual-replace / manual-replace | none | none | official-docs; package-contract-tested; live-integration-pending |
 <!-- distribution-matrix:end -->
