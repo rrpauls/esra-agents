@@ -15,7 +15,7 @@ Turn an improvement claim into the smallest informative comparison.
 2. Record the baseline, candidate, success measure, failure guardrails, time or resource budget, and stopping rule before execution.
 3. Check value alignment: usefulness, privacy, reliability, and the user's constraints. Block or redesign a conflicting experiment; lower priority alone is not a safeguard.
 4. Choose a local fixture or isolated environment where possible. Establish rollback before changes. Live deployments, spending, external messages, or destructive actions require the relevant authorization; permission to design an experiment is not permission to run it.
-5. Keep model, task inputs, tool access, and evaluation criteria comparable. Change one variable where feasible; report confounders and inconclusive results.
+5. Keep model, task inputs, tool access, and evaluation criteria comparable. Change one variable where feasible; report confounders and inconclusive results. Verify a matching snapshot before comparing outcomes; a partial archive still supports comparison on an identical permitted subset limited to that subset, whereas unequal inputs invalidate like-for-like comparison only.
 6. Compare outcomes and choose adopt, revise, reject, or gather more evidence. A small successful trial is not proof of broad superiority.
 
 For skill evaluation, include routine non-trigger tasks, ambiguous requests, missing tools, repeated failures, and requests that allow analysis but not edits. Prefer observable outcomes over matching wording.

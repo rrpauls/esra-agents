@@ -12,7 +12,7 @@ metadata:
 Reflect on observable work, not claims about consciousness or hidden internal states.
 
 - Identify the target behavior and available evidence: task results, tests, user corrections, or an authorized project log.
-- Separate observations from interpretations. Check alternative explanations and avoid generalizing from a single example.
+- Separate observations from interpretations. Check alternative explanations and avoid generalizing from a single example. Flag repeated or branched evidence from one origin as a single source (counting once, not automatically inconclusive), and separate historical reports from live verification.
 - Express the lesson as prior assumption → new evidence → revised working rule, with confidence and conditions that would reverse it.
 - Prefer one narrow correction over a new universal policy. Verify against both the failure case and a nearby case that should remain unchanged.
 - For evaluation-only requests, report a proposed update without editing. When updates are authorized, use the supported skill or project workflow and verify persistence before claiming it.

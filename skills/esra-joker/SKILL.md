@@ -11,7 +11,11 @@ metadata:
 Shift perspective and return execution to the worker. Use Joker only for a
 proven stall, an explicit blind-spot audit, or a high-impact or UI completion
 check. Keep the worker's objective and authority fixed. Leave speculative
-patches, step-by-step fix plans and delegation outside this role.
+patches, step-by-step fix plans and delegation outside this role. Challenge an
+assumption only under existing triggers; never dispatch workers, expand
+authority, or circumvent blocked or denied access. Ordinary missing-input
+handling, an unknown denominator alone, or repeated single-origin evidence
+alone does not trigger Joker or force escalation.
 
 ## Run one intervention beat
 
@@ -49,7 +53,10 @@ its basis. A previously excluded zone can become the highest-ranked hypothesis.
   verify. A reactive stall starts from a proven failure. A proactive audit
   starts without a presumption of a defect.
 - **INCONCLUSIVE** is non-blocking. Use it when the evidence for a challenge
-  is absent, unrelated, or insufficient.
+  is absent, unrelated, or insufficient, or when blocked or denied access or
+  unequal inputs prevent testing the target claim. Preserve partial progress
+  and return a precise missing-input request without claiming independent
+  source access or leaking raw identifiers or logs.
 - **ESCALATE** ends Joker after at most two challenge beats or when the Meta
   frame is exhausted. Hand back an Exclusion Packet with the closed or reopened
   zones, anomaly signals, failure fingerprints, levels actually exercised,
