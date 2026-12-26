@@ -622,7 +622,12 @@ def _observe(state: dict, event: dict) -> dict:
         state["steps_without_delta"] = min(3, state["steps_without_delta"] + 1)
 
     edits = state["recent_edit_digests"]
-    oscillating = post_tool and edit and scope_hash and state["edits_during_failure"] >= 3 and edits[-1] == edits[-3]
+    # Returning after a scope switch (A-B-A) is a signal. A-A-A can be
+    # incremental work; actual failures and no-delta have separate triggers.
+    oscillating = (
+        post_tool and edit and scope_hash and state["edits_during_failure"] >= 3
+        and len(edits) >= 3 and edits[-1] == edits[-3] != edits[-2]
+    )
     eligible = {}
     if state["consecutive_failures"] >= 2 and error_hash:
         eligible[error_hash] = "repeat-failure"
