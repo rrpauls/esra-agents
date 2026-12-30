@@ -176,9 +176,9 @@ skills and runtime behavior with thin host adapters.
 Earlier host-specific repositories remain available during migration and retain
 their existing release URLs:
 
-- **[hermes-esra](https://github.com/rrpauls/hermes-esra)** — legacy Hermes skills and integration toolkit
-- **[chatgpt-esra](https://github.com/rrpauls/chatgpt-esra)** — legacy OpenAI distribution for ChatGPT and Codex
-- **[claude-esra](https://github.com/rrpauls/claude-esra)** — legacy Claude Code distribution
+- **[hermes-esra](https://github.com/rrpauls/hermes-esra)** (archived) — legacy Hermes skills and integration toolkit
+- **[chatgpt-esra](https://github.com/rrpauls/chatgpt-esra)** (archived) — legacy OpenAI distribution for ChatGPT and Codex
+- **[claude-esra](https://github.com/rrpauls/claude-esra)** (archived) — legacy Claude Code distribution
 
 ## License
 
