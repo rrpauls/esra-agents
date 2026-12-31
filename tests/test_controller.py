@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from pathlib import Path
 
@@ -181,6 +182,92 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(receipt, Controller(self.state, self.skills).promote(
             candidate["candidate_id"], candidate["revision_hash"], "promote-1"
         ))
+
+    def test_external_activation_honors_modes_revision_human_gate_and_budget(self):
+        target = self.skills / "helper"
+        target.mkdir(parents=True)
+        (target / "SKILL.md").write_text(SKILL_V1, encoding="utf-8")
+        candidate = self.proposal()
+        self.controller.evaluate(candidate["candidate_id"], passing_evaluation(candidate["revision_hash"]))
+
+        self.controller.set_mode("paused")
+        with self.assertRaisesRegex(ValueError, "paused"):
+            self.controller.stage_external(candidate["candidate_id"], candidate["revision_hash"])
+
+        self.controller.set_mode("proposal-only")
+        with self.assertRaisesRegex(ValueError, "proposal-only"):
+            self.controller.stage_external(candidate["candidate_id"], candidate["revision_hash"])
+
+        self.controller.set_mode("guarded")
+        with self.assertRaisesRegex(ValueError, "stale"):
+            self.controller.stage_external(candidate["candidate_id"], "0" * 64)
+        self.controller.stage_external(candidate["candidate_id"], candidate["revision_hash"])
+
+        (target / "SKILL.md").write_text(SKILL_V2, encoding="utf-8")
+        first = self.controller.complete_external(
+            candidate["candidate_id"], candidate["revision_hash"], "external-1"
+        )
+        self.assertEqual("promote", first["action"])
+        self.assertEqual(first, self.controller.complete_external(
+            candidate["candidate_id"], candidate["revision_hash"], "external-1"
+        ))
+
+        second = self.proposal(candidate="candidate-2", target="helper-two", agent="agent-2")
+        self.controller.evaluate("candidate-2", passing_evaluation(second["revision_hash"]))
+        self.controller.stage_external("candidate-2", second["revision_hash"])
+        second_target = self.skills / "helper-two"
+        second_target.mkdir(parents=True)
+        (second_target / "SKILL.md").write_text(SKILL_V2, encoding="utf-8")
+        self.controller.set_mode("proposal-only")
+        with self.assertRaisesRegex(ValueError, "promotion disabled"):
+            self.controller.complete_external("candidate-2", second["revision_hash"], "external-2")
+
+    def test_external_completion_budget_counts_once_and_human_gate_is_preserved(self):
+        target = self.skills / "helper"
+        target.mkdir(parents=True)
+        (target / "SKILL.md").write_text(SKILL_V2, encoding="utf-8")
+
+        first = self.proposal(candidate="candidate-1", agent="budget-agent")
+        self.controller.evaluate("candidate-1", passing_evaluation(first["revision_hash"]))
+        self.controller.stage_external("candidate-1", first["revision_hash"])
+        self.controller.complete_external("candidate-1", first["revision_hash"], "budget-key-1")
+
+        second = self.proposal(candidate="candidate-2", target="helper-two", agent="budget-agent")
+        self.controller.evaluate("candidate-2", passing_evaluation(second["revision_hash"]))
+        self.controller.stage_external("candidate-2", second["revision_hash"])
+        (target.parent / "helper-two").mkdir(parents=True)
+        (target.parent / "helper-two" / "SKILL.md").write_text(SKILL_V2, encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "daily promotion budget"):
+            self.controller.complete_external("candidate-2", second["revision_hash"], "budget-key-2")
+
+        protected = self.proposal(candidate="protected", target="esra-controller", agent="protected-agent")
+        self.controller.evaluate("protected", passing_evaluation(protected["revision_hash"]))
+        with self.assertRaisesRegex(ValueError, "human approval"):
+            self.controller.stage_external("protected", protected["revision_hash"])
+
+    def test_external_completion_is_serialized_for_concurrent_calls(self):
+        target = self.skills / "helper"
+        target.mkdir(parents=True)
+        (target / "SKILL.md").write_text(SKILL_V2, encoding="utf-8")
+        candidate = self.proposal()
+        self.controller.evaluate(candidate["candidate_id"], passing_evaluation(candidate["revision_hash"]))
+        self.controller.stage_external(candidate["candidate_id"], candidate["revision_hash"])
+
+        def complete(key: str):
+            return self.controller.complete_external(
+                candidate["candidate_id"], candidate["revision_hash"], key
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(complete, f"concurrent-{number}") for number in range(2)]
+            outcomes = []
+            for future in futures:
+                try:
+                    outcomes.append(future.result())
+                except ValueError as exc:
+                    outcomes.append(str(exc))
+
+        self.assertTrue(any(isinstance(outcome, dict) and outcome["action"] == "promote" for outcome in outcomes))
 
     def test_bad_candidate_is_quarantined_and_tie_is_inconclusive(self):
         bad = self.proposal(candidate="bad", agent="bad-agent")

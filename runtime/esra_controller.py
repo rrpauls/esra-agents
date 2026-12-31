@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -122,19 +123,37 @@ def refuse_linked_tree(root: Path) -> None:
             refuse_symlink(path)
 
 
+@contextlib.contextmanager
+def file_lock(path: Path) -> Iterator[None]:
+    """Serialize JSON/JSONL replacement and append operations in state."""
+    secure_dir(path.parent)
+    refuse_symlink(path)
+    flags = os.O_RDWR | os.O_CREAT
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    fd = os.open(path, flags, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
 def atomic_json(path: Path, value: Any) -> None:
     secure_dir(path.parent)
     refuse_symlink(path)
-    fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(value, handle, indent=2, sort_keys=True, ensure_ascii=False)
-            handle.write("\n")
-        os.chmod(temporary, 0o600)
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+    with file_lock(path.parent / f".{path.name}.write.lock"):
+        fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(value, handle, indent=2, sort_keys=True, ensure_ascii=False)
+                handle.write("\n")
+            os.chmod(temporary, 0o600)
+            os.replace(temporary, path)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
 
 
 def read_json(path: Path, default: Any = None) -> Any:
@@ -149,11 +168,12 @@ def append_jsonl(path: Path, value: dict[str, Any]) -> None:
     secure_dir(path.parent)
     refuse_symlink(path)
     data = (json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode()
-    fd = secure_open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY)
-    try:
-        os.write(fd, data)
-    finally:
-        os.close(fd)
+    with file_lock(path.parent / f".{path.name}.write.lock"):
+        fd = secure_open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY)
+        try:
+            os.write(fd, data)
+        finally:
+            os.close(fd)
 
 
 def load_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -217,15 +237,30 @@ class Controller:
         if not HASH16.fullmatch(agent_hash):
             raise ValueError("invalid agent hash")
         path = self.state / "locks" / f"{agent_hash}.lock"
+        token = uuid.uuid4().hex
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+        if hasattr(os, "O_NOFOLLOW"):
+            flags |= os.O_NOFOLLOW
         try:
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            fd = os.open(path, flags, 0o600)
         except FileExistsError as exc:
             raise ValueError(f"agent is already locked: {agent_hash}") from exc
+        except OSError as exc:
+            raise ValueError(f"cannot acquire agent lock: {agent_hash}") from exc
+        original_stat = os.fstat(fd)
         try:
-            os.write(fd, str(os.getpid()).encode())
-            os.close(fd)
+            os.write(fd, token.encode("ascii"))
             yield
         finally:
+            os.close(fd)
+            try:
+                if path.read_text(encoding="ascii") != token:
+                    return
+                path_stat = path.stat(follow_symlinks=False)
+                if (path_stat.st_dev, path_stat.st_ino) != (original_stat.st_dev, original_stat.st_ino):
+                    return
+            except (FileNotFoundError, UnicodeDecodeError, OSError):
+                return
             path.unlink(missing_ok=True)
 
     def candidate_path(self, candidate_id: str) -> Path:
@@ -413,17 +448,18 @@ class Controller:
             refuse_symlink(path)
             if not path.exists():
                 continue
-            rows = [row for row in load_jsonl(path) if parse_time(row["timestamp"]) >= cutoff]
-            fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=self.state)
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                    for row in rows:
-                        handle.write(json.dumps(row, sort_keys=True, separators=(",", ":")) + "\n")
-                os.chmod(temporary, 0o600)
-                os.replace(temporary, path)
-            finally:
-                if os.path.exists(temporary):
-                    os.unlink(temporary)
+            with file_lock(path.parent / f".{path.name}.write.lock"):
+                rows = [row for row in load_jsonl(path) if parse_time(row["timestamp"]) >= cutoff]
+                fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=self.state)
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                        for row in rows:
+                            handle.write(json.dumps(row, sort_keys=True, separators=(",", ":")) + "\n")
+                    os.chmod(temporary, 0o600)
+                    os.replace(temporary, path)
+                finally:
+                    if os.path.exists(temporary):
+                        os.unlink(temporary)
         tokens = {
             key: value for key, value in read_json(self.tokens_path, {}).items()
             if isinstance(value, dict) and parse_time(value["expires_at"]) >= now()
@@ -670,6 +706,8 @@ class Controller:
 
     def stage_external(self, candidate_id: str, revision_hash: str | None = None) -> dict[str, Any]:
         """Snapshot without mutation for a host-native skill workflow."""
+        if self.policy["mode"] != "guarded":
+            raise ValueError(f"promotion disabled in mode {self.policy['mode']}")
         candidate = self.load_candidate(candidate_id)
         revision_hash = revision_hash or candidate["revision_hash"]
         if revision_hash != candidate["revision_hash"]:
@@ -680,6 +718,18 @@ class Controller:
             raise ValueError("candidate has not passed evaluation")
         target = self._target(candidate)
         with self.lock(candidate["agent_hash"]):
+            if self.policy["mode"] != "guarded":
+                raise ValueError(f"promotion disabled in mode {self.policy['mode']}")
+            candidate = self.load_candidate(candidate_id)
+            if revision_hash != candidate["revision_hash"]:
+                raise ValueError("stale candidate revision")
+            if candidate.get("requires_human"):
+                raise ValueError("candidate requires human approval")
+            if candidate.get("evaluation", {}).get("decision") != "pass":
+                raise ValueError("candidate has not passed evaluation")
+            target = self._target(candidate)
+            if candidate["state"] == "active" and self._live_revision(target) == revision_hash:
+                return candidate
             if candidate["state"] == "evaluated":
                 self.transition(candidate, "staged", "host-native mutation staged")
             elif candidate["state"] != "staged":
@@ -709,16 +759,48 @@ class Controller:
             return existing
         candidate = self.load_candidate(candidate_id)
         revision_hash = revision_hash or candidate["revision_hash"]
-        if revision_hash != candidate["revision_hash"] or candidate.get("state") != "staged":
+        if revision_hash != candidate["revision_hash"] or not HASH64.fullmatch(revision_hash):
+            raise ValueError("stale candidate revision")
+        if self.policy["mode"] != "guarded":
+            raise ValueError(f"promotion disabled in mode {self.policy['mode']}")
+        if candidate.get("requires_human"):
+            raise ValueError("candidate requires human approval")
+        if candidate.get("state") not in {"staged", "active"} or candidate.get("evaluation", {}).get("decision") != "pass":
             raise ValueError("candidate is not staged at this revision")
         target = self._target(candidate)
         if self._live_revision(target) != revision_hash:
             raise ValueError("host applied content does not match evaluated revision")
-        self.transition(candidate, "active", "host-native workflow activated exact revision")
-        candidate["activated_at"] = timestamp()
-        candidate["canary"] = {"eligible_tasks": 0, "task_regressions": 0, "critical_regressions": 0}
-        self.save_candidate(candidate)
-        return self._receipt(candidate, "promote", idempotency_key, snapshot_hash=candidate.get("snapshot_hash"), reason="host-native workflow completed")
+        with self.lock(candidate["agent_hash"]):
+            existing = self._receipt_by_key(idempotency_key)
+            if existing:
+                return existing
+            if self.policy["mode"] != "guarded":
+                raise ValueError(f"promotion disabled in mode {self.policy['mode']}")
+            candidate = self.load_candidate(candidate_id)
+            if revision_hash != candidate["revision_hash"] or not HASH64.fullmatch(revision_hash):
+                raise ValueError("stale candidate revision")
+            if candidate.get("requires_human"):
+                raise ValueError("candidate requires human approval")
+            if candidate.get("evaluation", {}).get("decision") != "pass":
+                raise ValueError("candidate has not passed evaluation")
+            target = self._target(candidate)
+            if self._live_revision(target) != revision_hash:
+                raise ValueError("host applied content does not match evaluated revision")
+            if candidate["state"] == "active":
+                return self._receipt(
+                    candidate, "promote", idempotency_key,
+                    snapshot_hash=candidate.get("snapshot_hash"),
+                    reason="interrupted host-native completion recovered",
+                )
+            if candidate["state"] != "staged":
+                raise ValueError(f"candidate is not staged at this revision")
+            if self._today_count(candidate["agent_hash"], "promote") >= self.policy["budgets"]["promotions_per_agent_day"]:
+                raise ValueError("daily promotion budget exhausted")
+            self.transition(candidate, "active", "host-native workflow activated exact revision")
+            candidate["activated_at"] = timestamp()
+            candidate["canary"] = {"eligible_tasks": 0, "task_regressions": 0, "critical_regressions": 0}
+            self.save_candidate(candidate)
+            return self._receipt(candidate, "promote", idempotency_key, snapshot_hash=candidate.get("snapshot_hash"), reason="host-native workflow completed")
 
     def promote(self, candidate_id: str, revision_hash: str, idempotency_key: str) -> dict[str, Any]:
         existing = self._receipt_by_key(idempotency_key)

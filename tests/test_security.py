@@ -6,6 +6,7 @@ import stat
 import subprocess
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 from zipfile import ZipFile, ZipInfo
@@ -20,6 +21,49 @@ from tests.test_hermes_plugin import FakeContext
 
 
 class FilesystemSecurityTests(unittest.TestCase):
+    def test_o_excl_lock_is_emergency_and_live_lock_cleanup_is_owner_bound(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            controller = esra_controller.Controller(Path(temporary) / "state")
+            agent_hash = controller.agent_hash("lock-agent")
+            lock_path = controller.state / "locks" / f"{agent_hash}.lock"
+
+            with controller.lock(agent_hash):
+                lock_path.unlink()
+                lock_path.write_text("replacement-live-lock", encoding="utf-8")
+                lock_path.chmod(0o600)
+
+            self.assertEqual("replacement-live-lock", lock_path.read_text(encoding="utf-8"))
+
+            lock_path.write_text("external-live-lock", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "already locked"):
+                with controller.lock(agent_hash):
+                    pass
+            self.assertEqual("external-live-lock", lock_path.read_text(encoding="utf-8"))
+            lock_path.unlink()
+
+    def test_prune_and_jsonl_append_do_not_lose_concurrent_writes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            state = Path(temporary) / "state"
+            controller = esra_controller.Controller(state)
+
+            def append(number: int) -> None:
+                esra_controller.append_jsonl(controller.events_path, {
+                    "event_id": f"event-{number}",
+                    "timestamp": esra_controller.timestamp(),
+                })
+
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                futures = [pool.submit(append, number) for number in range(100)]
+                futures += [pool.submit(controller.prune) for _ in range(20)]
+                for future in futures:
+                    future.result()
+
+            event_ids = {
+                row["event_id"] for row in esra_controller.load_jsonl(controller.events_path)
+                if "event_id" in row
+            }
+            self.assertEqual({f"event-{number}" for number in range(100)}, event_ids)
+
     def test_portable_fallback_preserves_valid_output_and_rejects_links(self):
         with tempfile.TemporaryDirectory() as temporary, patch.object(esra_paths, "DESCRIPTOR_PATHS", False):
             root = Path(temporary)
